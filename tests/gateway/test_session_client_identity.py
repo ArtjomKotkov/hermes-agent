@@ -14,6 +14,71 @@ from tests.gateway.test_session_client_env import _home, _owner
 
 TERN = {'name': 'hermes-tern', 'version': '0.4.1+g1a2b'}
 
+@pytest.mark.asyncio
+async def test_create_worker_is_native_linked_and_never_reuses_an_unrelated_title(tmp_path, monkeypatch):
+    from hermes_cli import projects_db
+    from tests.fixtures.storage_seed import seed_messages
+    from tui_gateway import server
+    home = _home(tmp_path)
+    owner, connection = await _owner(home, monkeypatch)
+    try:
+        owner.runner._adapter_for_source = lambda source: owner.runner.adapters.get(source.platform)
+        with projects_db.connect_closing() as db:
+            project_id = projects_db.create_project(db, name='Work', primary_path=str(home))
+        parent, _ = _create(owner, connection.actor, home, 'parent', source='gui')
+        seed_messages(owner.persistence, parent.session_id, {'role': 'user', 'content': 'Start a worker'})
+        params = {'session_id': parent.session_id, 'title': 'Worker', 'request_id': 'worker'}
+
+        async def rpc(**overrides):
+            return await connection.dispatch({'id': 1, 'method': 'session.create_worker',
+                                              'params': {**params, **overrides}})
+
+        reply = await rpc()
+        assert 'error' not in reply, reply
+        created = reply['result']
+        sid = created['session_id']
+        assert sid != parent.session_id
+        assert created['info']['launch_request']['orchestrator_session_id'] == parent.session_id
+        assert created['info']['model'] == 'm'
+        assert created['info']['provider'] == 'custom'
+        assert created['info']['cwd'] == str(home)
+        row = owner.persistence.sessions.get(sid)
+        assert row.orchestrator_from == parent.session_id
+        assert not row.parent_session_id
+        assert row.message_count == 0
+        tree = server._methods['projects.tree'](2, {})['result']
+        preview = next(p['previewSessions'] for p in tree['projects'] if p['id'] == project_id)
+        assert {r['id']: r['_orchestrator_from'] for r in preview} == {parent.session_id: None, sid: parent.session_id}
+        assert (await rpc())['result']['session_id'] == sid
+        assert (await rpc(title='Different title'))['error']['data']['reason'] == 'worker_request_conflict'
+        assert (await rpc(request_id='other'))['error']['data']['reason'] == 'worker_title_conflict'
+        assert (await rpc(session_id='local-' + '0' * 64))['error']['data']['reason'] == 'not_found'
+    finally:
+        await connection.close()
+        close_stores_under(owner.persistence.scope.profile_dir)
+
+@pytest.mark.asyncio
+async def test_worker_parent_is_listed_without_changing_conversation_lineage(tmp_path, monkeypatch):
+    from persistence.conversation.sessions import SessionQuery, SessionWindow
+    from persistence.core.errors import AuthorityRefusal
+    home = _home(tmp_path)
+    owner, connection = await _owner(home, monkeypatch)
+    try:
+        parent, _ = _create(owner, connection.actor, home, 'parent', source='gui')
+        worker, _ = _create(owner, connection.actor, home, 'worker', source='gui',
+                            orchestrator_session_id=parent.session_id)
+        rows = {entry.session.session_id: entry.as_list_row() for entry in owner.persistence.sessions.list_sessions(
+            SessionQuery(), SessionWindow(limit=10), compact_rows=True)}
+        assert rows[worker.session_id]['_orchestrator_from'] == parent.session_id
+        assert not rows[worker.session_id]['parent_session_id']
+        with pytest.raises(AuthorityRefusal) as missing:
+            _create(owner, connection.actor, home, 'missing', source='gui',
+                    orchestrator_session_id='local-' + '0' * 64)
+        assert missing.value.reason == 'not_found'
+    finally:
+        await connection.close()
+        close_stores_under(owner.persistence.scope.profile_dir)
+
 
 def _create(owner, actor, home, request_id, source='tui', **extra):
     from gateway.session_local import create_local_session

@@ -39,11 +39,13 @@ export function forkParentId(session: SessionInfo): string | undefined {
   return session.parent_session_id?.trim() || undefined
 }
 
-// Profile-qualified compression lineage, same key as mergeSessionPage (store/session.ts). The
+// Owner-qualified compression lineage. The
 // backend's `_lineage_root_id` follows compression edges only; /branch and /new children get
 // their own root, so rows sharing a key are one conversation, never a fork.
-const lineageKey = (session: SessionInfo): string =>
-  `${(session.profile ?? '').trim() || 'default'}::${session._lineage_root_id?.trim() || session.id}`
+const scopedId = (session: SessionInfo, id = session.id): string =>
+  JSON.stringify([session.connection_id?.trim() || 'local', (session.profile ?? '').trim() || 'default', id])
+
+const lineageKey = (session: SessionInfo): string => scopedId(session, session._lineage_root_id?.trim() || session.id)
 
 /**
  * One row per compression lineage. A stale tip can outlive its rotation in the store (#82290);
@@ -82,7 +84,7 @@ function collapseCompressionLineages(sessions: readonly SessionInfo[]): readonly
   return sessions.filter(session => winners.has(session))
 }
 
-/** Flat list with branch/fork sessions nested visually under their parent. */
+/** Flat list with forks and linked worker chats nested visually under their parent. */
 export function flattenSessionsWithBranches(
   input: readonly SessionInfo[],
   options: FlattenSessionsOptions = {}
@@ -96,11 +98,11 @@ export function flattenSessionsWithBranches(
   const byVisibleId = new Map<string, SessionInfo>()
 
   for (const session of sessions) {
-    byVisibleId.set(session.id, session)
+    byVisibleId.set(scopedId(session), session)
     const rootId = session._lineage_root_id?.trim()
 
     if (rootId) {
-      byVisibleId.set(rootId, session)
+      byVisibleId.set(scopedId(session, rootId), session)
     }
   }
 
@@ -110,8 +112,8 @@ export function flattenSessionsWithBranches(
   for (const session of input) {
     const survivor = survivorByLineage.get(lineageKey(session))
 
-    if (survivor && !byVisibleId.has(session.id)) {
-      byVisibleId.set(session.id, survivor)
+    if (survivor && !byVisibleId.has(scopedId(session))) {
+      byVisibleId.set(scopedId(session), survivor)
     }
   }
 
@@ -119,23 +121,23 @@ export function flattenSessionsWithBranches(
   const nestedIds = new Set<string>()
 
   for (const session of sessions) {
-    const parentId = forkParentId(session)
+    const parentId = session._orchestrator_from?.trim() || forkParentId(session)
 
     if (!parentId) {
       continue
     }
 
-    const parent = byVisibleId.get(parentId)
+    const parent = byVisibleId.get(scopedId(session, parentId))
 
     // Compression ancestry is not a branch: never nest a row under its own lineage.
     if (!parent || lineageKey(parent) === lineageKey(session)) {
       continue
     }
 
-    nestedIds.add(session.id)
-    const siblings = childrenByParent.get(parent.id) ?? []
+    nestedIds.add(scopedId(session))
+    const siblings = childrenByParent.get(scopedId(parent)) ?? []
     siblings.push(session)
-    childrenByParent.set(parent.id, siblings)
+    childrenByParent.set(scopedId(parent), siblings)
   }
 
   for (const siblings of childrenByParent.values()) {
@@ -149,20 +151,20 @@ export function flattenSessionsWithBranches(
   const groupRecencyMemo = new Map<string, number>()
 
   const groupRecency = (session: SessionInfo): number => {
-    const cached = groupRecencyMemo.get(session.id)
+    const cached = groupRecencyMemo.get(scopedId(session))
 
     if (cached !== undefined) {
       return cached
     }
 
-    groupRecencyMemo.set(session.id, recency(session)) // cycle guard
+    groupRecencyMemo.set(scopedId(session), recency(session)) // cycle guard
 
-    const max = (childrenByParent.get(session.id) ?? []).reduce(
+    const max = (childrenByParent.get(scopedId(session)) ?? []).reduce(
       (acc, child) => Math.max(acc, groupRecency(child)),
       recency(session)
     )
 
-    groupRecencyMemo.set(session.id, max)
+    groupRecencyMemo.set(scopedId(session), max)
 
     return max
   }
@@ -174,18 +176,18 @@ export function flattenSessionsWithBranches(
   const seen = new Set<string>()
 
   const emit = (session: SessionInfo, branchStem?: string) => {
-    if (seen.has(session.id)) {
+    if (seen.has(scopedId(session))) {
       return
     }
 
-    seen.add(session.id)
+    seen.add(scopedId(session))
     out.push(branchStem ? { branchStem, session } : { session })
 
-    const children = childrenByParent.get(session.id)
+    const children = childrenByParent.get(scopedId(session))
     children?.forEach((child, index) => emit(child, index === children.length - 1 ? '└─ ' : '├─ '))
   }
 
-  const roots = sessions.filter(session => !nestedIds.has(session.id)).map((session, index) => ({ index, session }))
+  const roots = sessions.filter(session => !nestedIds.has(scopedId(session))).map((session, index) => ({ index, session }))
 
   if (!options.preserveOrder) {
     roots.sort((a, b) => groupRecency(b.session) - groupRecency(a.session) || a.index - b.index)
@@ -194,7 +196,7 @@ export function flattenSessionsWithBranches(
   roots.forEach(({ session }) => emit(session))
 
   for (const session of sessions) {
-    if (!seen.has(session.id)) {
+    if (!seen.has(scopedId(session))) {
       out.push({ session })
     }
   }

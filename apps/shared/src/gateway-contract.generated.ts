@@ -5267,6 +5267,7 @@ export interface CanonicalCreateParams {
   editor?: Record<string, unknown> | null
   title?: string | null
   hidden?: boolean
+  orchestrator_session_id?: string | null
   follow_profile_config?: boolean | null
   service_tier?: string | null
   cwd_explicit?: boolean | null
@@ -5340,6 +5341,7 @@ export interface CanonicalSnapshotInfo {
   unknown_toolsets?: string[] | null
   usage?: Usage | null
   desktop_protocol: 'hermes-gateway-v1'
+  supports_orchestrator_links?: boolean | null
   source?: string | null
   model?: string | null
   lazy?: boolean | null
@@ -5521,6 +5523,34 @@ export interface CanonicalSteerQueuedParams {
   profile?: string | null
   session_id: string
   admission_id: string
+}
+export interface CanonicalCreateWorkerParams {
+  profile?: string | null
+  session_id: string
+  request_id: string
+  title: string
+}
+export interface CanonicalMailboxInboxParams {
+  profile?: string | null
+  session_id: string
+  after?: string | null
+  limit?: number
+}
+export interface CanonicalMailboxInboxResult {
+  messages: SessionMailItem[]
+  next_cursor: string | null
+  has_more: boolean
+}
+export interface SessionMailItem {
+  id: string
+  sender: string
+  recipient: string
+  request_id: string
+  sender_title: string
+  text: string
+  kind: 'report' | 'question' | 'reply'
+  reply_to: string | null
+  sent_at: number
 }
 /** The edited prompt: admitted as a NEW admission (``submission_id``) at the FIFO tail. */
 export interface CanonicalReplaceQueuedParams {
@@ -7271,6 +7301,8 @@ export interface CanonicalRpcMethods {
   /** The classic CLI's /goal, /subgoal, /loop, /heartbeat manager calls (state writes, the goal judge, quality gates), run by the owner on the session's row. */
   'session.automation': { params: SessionAutomationParams; result: SessionAutomationResult }
   'session.create': { params: CanonicalCreateParams; result: CanonicalSnapshot }
+  /** Create an independent, empty interactive chat linked to session_id, inheriting its workspace and model selection. An existing title cannot redirect the request to another chat. No prompt is sent. */
+  'session.create_worker': { params: CanonicalCreateWorkerParams; result: CanonicalSnapshot }
   /** Drop this connection's subscription; a stale subscription id answers detached=false. end_reason (snake_case): the viewer is closing the conversation; the last viewer leaving an idle local session ends its row with that reason. */
   'session.detach': { params: SessionDetachParams; result: SessionDetachResult }
   'session.events.since': { params: CanonicalEventsParams; result: CanonicalEventsResult }
@@ -7280,6 +7312,8 @@ export interface CanonicalRpcMethods {
   'session.info': { params: CanonicalSessionInfoParams; result: CanonicalSessionInfo }
   'session.interrupt': { params: CanonicalControlParams; result: CanonicalSessionHandle }
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
+  /** Read passive incoming mail for an authorized linked chat. Never starts a turn. */
+  'session.mailbox.inbox': { params: CanonicalMailboxInboxParams; result: CanonicalMailboxInboxResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
   /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners. */
@@ -7339,12 +7373,14 @@ export const CANONICAL_RPC_METHODS = [
   'session.account_usage',
   'session.automation',
   'session.create',
+  'session.create_worker',
   'session.detach',
   'session.events.since',
   'session.export',
   'session.info',
   'session.interrupt',
   'session.list',
+  'session.mailbox.inbox',
   'session.mutate',
   'session.prune',
   'session.redirect',

@@ -194,6 +194,28 @@ CREATE TABLE IF NOT EXISTS sessions (
     FOREIGN KEY (system_prompt_hash) REFERENCES system_prompts(hash)
 );
 
+CREATE TABLE IF NOT EXISTS interactive_worker_links (
+    worker TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    parent TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    CHECK (worker <> parent)
+);
+CREATE INDEX IF NOT EXISTS idx_interactive_worker_parent ON interactive_worker_links(parent);
+
+CREATE TABLE IF NOT EXISTS session_mail (
+    sequence INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    sender TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    recipient TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    sender_title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    reply_to TEXT REFERENCES session_mail(id),
+    sent_at REAL NOT NULL,
+    UNIQUE(sender, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_session_mail_inbox ON session_mail(recipient, sequence);
+
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES sessions(id),

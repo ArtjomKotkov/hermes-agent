@@ -14,7 +14,6 @@ import { revealTreePane } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import {
   deleteSession,
-  fetchStoredTranscriptAcrossBackends,
   getAllSessionMessages,
   getLatestSessionMessages,
   setSessionArchived
@@ -62,7 +61,7 @@ import {
 import { $projectScope } from '@/store/project-scope'
 import { projectProfile, resolveNewSessionCwd } from '@/store/projects'
 import { clearAllPrompts } from '@/store/prompts'
-import { clearStoredTranscriptReadOnly, markStoredTranscriptReadOnly } from '@/store/read-only-transcript'
+import { clearStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import {
   $activeSessionStoredIdRotation,
   $connection,
@@ -102,7 +101,6 @@ import {
 } from '@/store/session'
 import { clearSessionControl } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { isSessionOwnerResolutionError } from '@/store/session-owner-resolution'
 import {
   beginSessionMutation,
   endSessionMutation,
@@ -118,7 +116,6 @@ import {
   type SessionProfileRoute
 } from '@/store/session-request-router'
 import {
-  $sessionTiles,
   closeSessionTile,
   dropSessionState,
   focusOpenSession,
@@ -158,6 +155,7 @@ import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-r
 
 import { branchThroughRowId } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
+import { cachedSessionRow } from './cached-session-row'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { captureDisplayHydration } from './display-hydration'
@@ -179,6 +177,9 @@ import {
   recoveredTurnFields,
   rereadPageAfterResumeBarrier
 } from './resume-barrier-reread'
+import {
+  assertExactFallback, assertExactResumeSnapshot, exactResumeSelection, reconcileResumeTiles, resumedTranscriptProvenance
+} from './resume-exact-owner'
 import { clearResumeLatches, clearResumeToasts, notifyResumeFailed, type ResumeAttemptOptions } from './resume-latches'
 import {
   ambientResumeConnectionId,
@@ -187,6 +188,7 @@ import {
   rememberResolvedResumeOwner,
   resolveResumeOwner
 } from './resume-owner'
+import { tryReadOnlyResume } from './resume-read-only'
 import {
   livePromptStreamId,
   liveTurnSettledDuringResume,
@@ -207,7 +209,6 @@ import {
   applyRuntimeInfo,
   applyStoredSessionPreviewRuntimeInfo,
   type BranchMessage,
-  cachedSessionRow,
   chatMessageArraysEquivalent,
   dedupeInflightUserAgainstTranscript,
   dropListedSession,
@@ -1177,7 +1178,9 @@ export function useSessionActions({
       const requestId = resumeRequestRef.current + 1
       const routeToken = getRouteToken()
       resumeRequestRef.current = requestId
-      const resumedSameSelectedSession = selectedStoredSessionIdRef.current === storedSessionId
+
+      const { exactSnapshotOwner, exactSnapshotScope, selectionOptions, metadataOptions, resumedSameSelectedSession } =
+        exactResumeSelection(storedSessionId, selectedStoredSessionIdRef.current, activeSessionIdRef.current, capturedOwner, options)
 
       // A route change is drift only when it leads AWAY from this session. A
       // caller that navigates and resumes in one tick (branch → child) starts
@@ -1216,22 +1219,10 @@ export function useSessionActions({
       setFreshDraftReady(false)
       clearResumeToasts(options)
       resetViewSync()
-      setSelectedStoredSessionId(storedSessionId)
+      setSelectedStoredSessionId(storedSessionId, selectionOptions)
       selectedStoredSessionIdRef.current = storedSessionId
 
-      // A session is EITHER the main thread OR a tile — never both. openSessionTile
-      // enforces this from the tile side (it refuses to tile the selected session);
-      // this enforces it from the main side. Loading an existing session into main
-      // (cold-start restore, a pasted/⌘K route, a notification jump) while it's also
-      // an open tile would paint the same transcript twice — the workspace pane from
-      // the route and the tile pane in parallel, both fighting one runtime. Drop the
-      // now-redundant tile so main owns it. Runs before the async awaits below (and
-      // before the selection listener homes focus) so the tile is gone the same tick
-      // the route takes over; the warm cache/runtime binding survives for main to reuse.
-      if ($sessionTiles.get().some(t => t.storedSessionId === storedSessionId)) {
-        closeSessionTile(storedSessionId)
-      }
-
+      reconcileResumeTiles(storedSessionId, exactSnapshotOwner)
       clearResumeLatches(storedSessionId)
 
       // A warm cache entry is only trustworthy when it still BELONGS to the
@@ -1273,7 +1264,7 @@ export function useSessionActions({
       const warmAtEntry = takeWarmCache()
       const foregroundIsTarget = warmAtEntry !== null && warmAtEntry.runtimeId === activeSessionIdRef.current
 
-      if (!foregroundIsTarget) {
+      if (!foregroundIsTarget || (exactSnapshotScope && !resumedSameSelectedSession)) {
         setActiveSessionId(null)
         activeSessionIdRef.current = null
         // History load is not turn-busy. Drop the previous session's leftover
@@ -1318,7 +1309,7 @@ export function useSessionActions({
       // below; the fast path re-proves it against the resolved owner before
       // binding. An unproven warm cache can be a compressed runtime tail, so it
       // keeps the loader (#73646).
-      if (warmAtEntry && !foregroundIsTarget && listedStored) {
+      if (warmAtEntry && !foregroundIsTarget && listedStored && !exactSnapshotScope) {
         const entryProvenance = createPersistedDisplayTranscriptProvenance({
           lineageRootId: listedStored._lineage_root_id ?? null,
           scope: transcriptRestScope(ownerRoute, listedStored, ambientConnectionId),
@@ -1330,7 +1321,7 @@ export function useSessionActions({
         }
       }
 
-      const storedForProfile = await resolveStoredSession(storedSessionId, ownerRoute)
+      const storedForProfile = await resolveStoredSession(storedSessionId, ownerRoute, metadataOptions)
       const sessionProfile = storedForProfile?.profile
 
       if (!isCurrentResume()) {
@@ -1942,12 +1933,12 @@ export function useSessionActions({
       setBusy(false)
       setAwaitingResponse(false)
       clearResumeToasts(options)
-      setSelectedStoredSessionId(storedSessionId)
+      setSelectedStoredSessionId(storedSessionId, selectionOptions)
       selectedStoredSessionIdRef.current = storedSessionId
       const runtimeStartedAt = Date.now()
       setSessionStartedAt(runtimeStartedAt)
 
-      const stored = findListedSession(storedSessionId)?.session ?? storedForProfile
+      const stored = exactSnapshotScope ? storedForProfile : findListedSession(storedSessionId)?.session ?? storedForProfile
 
       applyStoredSessionPreviewRuntimeInfo(stored, storedSessionId, { sameSession: resumedSameSelectedSession })
 
@@ -2001,9 +1992,14 @@ export function useSessionActions({
           () =>
             requestForSession<SessionResumeResult>(
               'session.resume',
-              primaryResumeParams(storedSessionId, watchWindow, options?.authoritativeSnapshot, sessionProfile)
+              primaryResumeParams(
+                storedSessionId,
+                watchWindow,
+                options?.authoritativeSnapshot,
+                exactSnapshotOwner?.profile ?? sessionProfile
+              )
             ),
-          { requiresMessages: options?.authoritativeSnapshot, scope: sessionOwner }
+          { exactOwner: exactSnapshotOwner, requiresMessages: options?.authoritativeSnapshot, scope: sessionOwner }
         ).then(resumed => {
           resumeRuntimeBaselineMessages =
             sessionStateByRuntimeIdRef.current.get(resumed.session_id)?.messages ?? resumeRuntimeBaselineMessages
@@ -2073,6 +2069,8 @@ export function useSessionActions({
 
         const resumed = await resumePromise
 
+        assertExactResumeSnapshot(exactSnapshotScope, storedSessionId, resumed)
+
         const reread = await rereadPageAfterResumeBarrier(resumed, prefetchedPage, storedSessionId, sessionRestScope)
 
         if (reread.page) {
@@ -2095,7 +2093,7 @@ export function useSessionActions({
         const preferredMessages = (() => {
           // A reply the live stream settled during the RPC is newer than this snapshot (resume-reconcile.ts).
           if (
-            (options?.authoritativeSnapshot && resumed.messages.length === 0 && !hasLiveProjection) ||
+            (!exactSnapshotScope && options?.authoritativeSnapshot && resumed.messages.length === 0 && !hasLiveProjection) ||
             liveTurnSettledDuringResume(resumed, resumeStartedAt, resumedSameSelectedSession)
           ) {
             return currentMessages
@@ -2281,17 +2279,9 @@ export function useSessionActions({
           clearedClarifyProjection?.messages ??
           messagesForView
 
-        // The eagerly painted REST page is persisted-display authority: stamp
-        // its provenance so the next warm switch to this session paints it
-        // immediately instead of holding it as an unproven runtime tail.
-        const transcriptProvenance =
-          prefetchApplied && prefetchMatchesResumedSession && stored
-            ? createPersistedDisplayTranscriptProvenance({
-                lineageRootId: stored._lineage_root_id ?? null,
-                scope: sessionRestScope,
-                storedSessionId
-              })
-            : undefined
+        const transcriptProvenance = resumedTranscriptProvenance(
+          storedSessionId, exactSnapshotScope, sessionRestScope, stored, prefetchApplied, prefetchMatchesResumedSession
+        )
 
         updateSessionState(
           resumed.session_id,
@@ -2371,6 +2361,8 @@ export function useSessionActions({
             return
           }
 
+          assertExactFallback(exactSnapshotScope, storedSessionId, fallback.session_id)
+
           const previousMessages = resumedSameSelectedSession
             ? preserveLocalPendingTurnMessages(viewMessagesForReconcile(), resumeStartMessages)
             : viewMessagesForReconcile()
@@ -2398,45 +2390,21 @@ export function useSessionActions({
           return
         }
 
-        // #94724 no-owner recovery: the owner ladder failed closed — which is
-        // CORRECT under registry topology — but the stored transcript may be
-        // fully intact in some backend's state.db. If the ambient REST
-        // fallback above didn't already paint it, probe the registered
-        // backends READ-ONLY (id-only GET; no live session is routed or
-        // minted anywhere). When history is reachable, open the session
-        // read-only instead of dead-ending on the resolution error: writes
-        // stay blocked, and a later resume (after the single-match owner
-        // backfill stamps the row) upgrades it back to a live session.
-        if (isSessionOwnerResolutionError(err)) {
-          let painted = !fallbackError && viewMessagesForReconcile().length > 0
+        const readOnlyResume = tryReadOnlyResume({
+          capturedOwner,
+          error: err,
+          fallbackError,
+          isCurrent: isCurrentResume,
+          readMessages: viewMessagesForReconcile,
+          previousMessages: () => resumedSameSelectedSession
+            ? preserveLocalPendingTurnMessages(viewMessagesForReconcile(), resumeStartMessages)
+            : viewMessagesForReconcile(),
+          onReadOnly: () => notify({ kind: 'info', title: copy.readOnlyTranscriptTitle, message: copy.readOnlyTranscriptBody }),
+          storedSessionId
+        })
 
-          if (!painted) {
-            const stored = await fetchStoredTranscriptAcrossBackends(storedSessionId).catch(() => null)
-
-            if (!isCurrentResume()) {
-              return
-            }
-
-            if (stored && stored.messages.length > 0) {
-              const previousMessages = resumedSameSelectedSession
-                ? preserveLocalPendingTurnMessages(viewMessagesForReconcile(), resumeStartMessages)
-                : viewMessagesForReconcile()
-
-              setMessages(reconcileAuthoritativeMessages(stored.messages, previousMessages))
-              painted = true
-            }
-          }
-
-          if (painted) {
-            markStoredTranscriptReadOnly(storedSessionId)
-            notify({
-              kind: 'info',
-              title: copy.readOnlyTranscriptTitle,
-              message: copy.readOnlyTranscriptBody
-            })
-
-            return
-          }
+        if (readOnlyResume && (await readOnlyResume || !isCurrentResume())) {
+          return
         }
 
         // The session is genuinely gone (deleted, or a stale id from a wiped /
@@ -2454,7 +2422,7 @@ export function useSessionActions({
           let stillListed = false
 
           try {
-            stillListed = Boolean(await resolveStoredSession(storedSessionId))
+            stillListed = Boolean(await resolveStoredSession(storedSessionId, capturedOwner, metadataOptions))
           } catch {
             // Resolution itself failed — inconclusive, treat as not listed.
           }

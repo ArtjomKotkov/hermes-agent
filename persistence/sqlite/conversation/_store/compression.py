@@ -618,10 +618,15 @@ def increment_compression_overload_streak(holder: StoreHolder, session_id: str) 
 
 
 def _session_turn_lease_key_on_conn(holder: StoreHolder, conn, session_id: str) -> str:
-    """Walk compression parents on ``conn`` to the conversation lease key. Must share
-    the connection of the lease INSERT/UPDATE/DELETE: a failed lookup must not yield a
-    child id the write then persists. Markers bind to ``parent_session_id``. Lock
-    errors propagate so ``_execute_write`` can retry."""
+    """Resolve the stable conversation ID on the write's own connection."""
+    return compression_root_on(holder, conn, session_id)
+
+
+def compression_root_on(holder: StoreHolder, conn, session_id: str) -> str:
+    """Walk compression parents on ``conn`` without crossing fork or reset markers.
+
+    Missing rows resolve to their own id; callers enforce existence as needed. Lock
+    errors propagate so ``_execute_write`` can retry the entire operation."""
     if not session_id:
         return session_id
     def _row(sid: str):

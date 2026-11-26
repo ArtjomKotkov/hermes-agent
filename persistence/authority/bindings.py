@@ -128,6 +128,8 @@ class NewSessionBinding:
     created_source: Optional[str]
     legacy_session_id: Optional[str] = None
     lineage: Optional[tuple[SessionId, ...]] = None
+    # Only the server-validated worker creation path sets this, never a client launch field.
+    interactive_worker: bool = False
 
     def __post_init__(self) -> None:
         _require_text(self, ("profile_id", "principal_id", "request_id", "session_id", "route"))

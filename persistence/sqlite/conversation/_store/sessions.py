@@ -128,7 +128,7 @@ def _session_filter_where(
     session_key: str | None = None, exclude_sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, archived_only: bool = False, include_archived: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None,
+    workspace_key: str | None = None, include_empty_orchestrator_workers: bool = False,
 ) -> tuple[list[str], list[Any]]:
     """Shared ``sessions s`` WHERE builder so counts line up with listed rows. ``exclude_children``
     hides sub-agent runs and compression continuations but keeps branch/reset children
@@ -150,13 +150,17 @@ def _session_filter_where(
     # created before the marker existed.
     include_sources = [source] if source else list(sources or [])
     source_clause, source_params = _source_match_clause(include_sources, local_created_sources)
+    message_floor = _LINEAGE_MESSAGE_FLOOR_SQL
+    if include_empty_orchestrator_workers:
+        orchestrator = _sql_json_extract('s.model_config', '$._orchestrator_from')
+        message_floor = f"({message_floor} OR (s.message_count = 0 AND COALESCE({orchestrator}, '') != ''))"
     for clause, values in (
         (source_clause, source_params),
         ("s.session_key = ?", [session_key] if session_key else []),
         (f"s.source NOT IN ({_session_ids_placeholders(exclude_sources or ())})", exclude_sources or []),
         (_cwd_prefix_clause(cwd_prefix) if cwd_prefix else ("", [])),
         (_workspace_key_clause(workspace_key) if workspace_key else ("", [])),
-        (_LINEAGE_MESSAGE_FLOOR_SQL, [min_message_count] * 2 if min_message_count > 0 else []),
+        (message_floor, [min_message_count] * 2 if min_message_count > 0 else []),
     ):
         if values:
             where.append(clause)
@@ -1290,7 +1294,7 @@ def list_sessions_rich(
     id_query: str | None = None, search_query: str | None = None, compact_rows: bool = False,
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None,
+    workspace_key: str | None = None, include_empty_orchestrator_workers: bool = False,
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
@@ -1304,6 +1308,7 @@ def list_sessions_rich(
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources, workspace_key=workspace_key,
+        include_empty_orchestrator_workers=include_empty_orchestrator_workers,
     )
     # The archived-only view is the recovery surface for rows that dropped out of every
     # default list: a session that is archived AND hidden (Bot Mode marks its sessions
@@ -1413,6 +1418,7 @@ def list_sessions_rich(
             min_message_count=min_message_count, archived_only=False, include_archived=True,
             include_subagents=include_subagents, local_created_sources=local_created_sources,
             workspace_key=workspace_key,
+            include_empty_orchestrator_workers=include_empty_orchestrator_workers,
         )
         if not include_hidden and not archived_only:
             pinned_clauses.append("s.hidden = 0")

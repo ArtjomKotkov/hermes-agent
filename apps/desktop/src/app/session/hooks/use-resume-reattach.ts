@@ -1,8 +1,6 @@
-import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useEffect, useRef } from 'react'
 
 import { dismissNotification } from '@/store/notifications'
-import { $resumeReattachSessionId } from '@/store/session'
 
 import {
   MAX_RESUME_RETRIES,
@@ -14,9 +12,11 @@ import {
 interface ResumeReattachOptions {
   activeSessionId: string | null
   activeSessionIdRef: MutableRefObject<string | null>
+  canReattach: (sessionId: string) => boolean
   creatingSessionRef: MutableRefObject<boolean>
   currentView: string
   gatewayState: string | undefined
+  reattachSessionId: string | null
   resumeSession: (
     sessionId: string,
     focus: boolean,
@@ -40,14 +40,15 @@ interface ResumeReattachOptions {
 export function useResumeReattach({
   activeSessionId,
   activeSessionIdRef,
+  canReattach,
   creatingSessionRef,
   currentView,
   gatewayState,
+  reattachSessionId,
   resumeSession,
   routedSessionId,
   selectedStoredSessionIdRef
 }: ResumeReattachOptions): void {
-  const reattachSessionId = useStore($resumeReattachSessionId)
   const attemptsRef = useRef<{ count: number; sessionId: null | string }>({ count: 0, sessionId: null })
 
   useEffect(() => {
@@ -70,6 +71,7 @@ export function useResumeReattach({
       gatewayState !== 'open' ||
       !routedSessionId ||
       reattachSessionId !== routedSessionId ||
+      !canReattach(routedSessionId) ||
       attempts.count >= MAX_RESUME_RETRIES
     ) {
       return
@@ -80,6 +82,7 @@ export function useResumeReattach({
     const timer = setTimeout(() => {
       // The resume may have landed, or the user moved on, while we waited.
       if (
+        !canReattach(sessionId) ||
         creatingSessionRef.current ||
         selectedStoredSessionIdRef.current !== sessionId ||
         activeSessionIdRef.current !== null
@@ -95,6 +98,7 @@ export function useResumeReattach({
   }, [
     activeSessionId,
     activeSessionIdRef,
+    canReattach,
     creatingSessionRef,
     currentView,
     gatewayState,

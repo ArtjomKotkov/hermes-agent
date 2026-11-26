@@ -71,6 +71,7 @@ import {
   $workspaceCwdOwner,
   clearReadBaseline,
   getSessionOwnerHint,
+  isSourceScopedSelection,
   knownSessionOwner,
   lineageAliases,
   markSessionRead,
@@ -87,7 +88,7 @@ import {
 } from './session'
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
 import { secondaryProfileOwnerForEvent } from './session-event-provenance'
-import { $focusedStoredSessionId, TILE_PANE_PREFIX } from './session-focus'
+import { $focusedSessionIsTile, $focusedStoredSessionId, TILE_PANE_PREFIX } from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
 import {
@@ -2988,10 +2989,9 @@ function stampTileSessionFocus(focused: null | string) {
 // and a tile tab click goes through activateTreePane rather than focusOpenSession,
 // so this is the one hook that catches every way a tile reaches the front.
 // Clears the whole conversation family (markSessionRead) AND acks the
-// persisted watermark/marker (ackStoredSessionId) so the next list refresh
-// doesn't repaint the dot the user just cleared by looking at it.
+// persisted watermark so the next list refresh doesn't repaint the cleared dot.
 $focusedStoredSessionId.listen(focused => {
-  if (focused) {
+  if (focused && (!isSourceScopedSelection(focused) || $focusedSessionIsTile.get())) {
     markSessionRead(focused)
     ackStoredSessionId(focused)
   }

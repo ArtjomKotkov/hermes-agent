@@ -1599,22 +1599,36 @@ export const clearReadBaseline = (storedSessionId: string) => {
   }
 }
 
-export const setSelectedStoredSessionId = (next: Updater<string | null>) => {
-  updateAtom($selectedStoredSessionId, next)
+// The main route still carries a bare ID even when resume pins an exact source.
+// ID-keyed unread paths must not treat that selection as proof of being viewed.
+let sourceScopedSelection: string | null = null
+
+export function isSourceScopedSelection(id: string | null): boolean {
+  return id !== null && id === sourceScopedSelection
+}
+
+export const setSelectedStoredSessionId = (
+  next: Updater<string | null>,
+  options?: { skipUnscopedSideEffects?: boolean }
+) => {
+  const nextId = typeof next === 'function' ? next($selectedStoredSessionId.get()) : next
+  sourceScopedSelection = options?.skipUnscopedSideEffects ? nextId : null
+  updateAtom($selectedStoredSessionId, nextId)
+
+  const id = $selectedStoredSessionId.get()
+
+  if (!id || isSourceScopedSelection(id)) {
+    return
+  }
+
   // Opening a session clears its unread state — the user is now looking at it.
   // Clear the whole conversation family (branch children + compression lineage
   // root), not just the exact row: the sidebar lights the dot for every alias
   // of a lineage, so reading any row must clear all of them.
-  const id = $selectedStoredSessionId.get()
-
-  if (id) {
-    markSessionRead(id)
-  }
+  markSessionRead(id)
 
   // ...and the persisted watermark flag, when the row carried one.
-  if (id) {
-    void clearUnreadOnOpen(id)
-  }
+  void clearUnreadOnOpen(id)
 }
 
 /** Record that the user has seen a session (and its conversation family) at

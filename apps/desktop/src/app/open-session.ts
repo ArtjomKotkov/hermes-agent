@@ -110,12 +110,15 @@ export function openSessionFromPicker(
 /**
  * @param navigate Required for `in-place` (route into main when not on screen).
  *   `tab` / `window` ignore it — pass a no-op when you don't have a router handle.
+ * @param options For `main` with a separately queued exact-owner resume and
+ *   a known same-ID twin, skip writes that can only address a bare ID.
  */
 export function openSession(
   storedSessionId: string,
   navigate: OpenSessionNavigate,
   intent: OpenSessionIntent = 'in-place',
-  workspaceScope: OpenSessionWorkspaceScope = { workspaceMode: 'sessions' }
+  workspaceScope: OpenSessionWorkspaceScope = { workspaceMode: 'sessions' },
+  options?: { skipUnscopedSideEffects?: boolean }
 ): void {
   if (!storedSessionId) {
     return
@@ -125,8 +128,11 @@ export function openSession(
   // Must run BEFORE the focus short-circuits below: clicking a session that is
   // already on screen (open tile, or the main session) would otherwise return
   // at focusOpenSession and never clear its unread dot.
-  markSessionRead(storedSessionId)
-  setSessionTileWorkspaceScope(storedSessionId, workspaceScope)
+  if (intent !== 'main' || !options?.skipUnscopedSideEffects) {
+    markSessionRead(storedSessionId)
+    setSessionTileWorkspaceScope(storedSessionId, workspaceScope)
+  }
+
   const botWorkspaceScope = workspaceScope.workspaceMode === 'bots' ? workspaceScope : undefined
 
   let resolved: OpenSessionIntent = intent
@@ -147,8 +153,7 @@ export function openSession(
 
   if (resolved === 'main') {
     // Canonical relationship chats explicitly own the main workspace. Route
-    // even when the session is already open as a tile; resumeSession removes
-    // that redundant tile when the main surface binds.
+    // even when the ID is already open as a tile; resumeSession owns dedup.
     navigate(sessionRoute(storedSessionId))
 
     return

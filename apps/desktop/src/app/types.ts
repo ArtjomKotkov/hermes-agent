@@ -145,7 +145,7 @@ export interface PersistedDisplayTranscriptProvenance {
   profile: string
   storedSessionId: string
   lineageRootId: string | null
-  coverage: 'latest-page'
+  coverage: 'gateway-snapshot' | 'latest-page'
 }
 
 export interface ClientSessionState {

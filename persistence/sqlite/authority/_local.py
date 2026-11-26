@@ -15,14 +15,15 @@ from persistence.authority.bindings import SessionBinding
 from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
-from session_rules.legacy_local import not_client_labels
+from session_rules.legacy_local import not_client_labels, same_owner
 from session_rules.local_create import same_create_retry
 
 from ..gateway._local_lineage import hand_off_conversations, moved_receipts
 from ._runtime import _epoch, _json
 
 
-def commit_local_session(holder, *, epoch, receipt, client_request, created_source, owner=None):
+def commit_local_session(holder, *, epoch, receipt, client_request, created_source, owner=None,
+                         interactive_worker=False):
     """Reserve the row, route and immutable policy together, before publication. Returns ``(receipt, created)``:
     the stored receipt of an exact retry with False, else the receipt this write inserted with True."""
     request = client_request  # the staged request's own client_env, never stored
@@ -34,6 +35,8 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
     encoded = _json(receipt)
     receipt = json.loads(encoded)
     sid, route = receipt['session_id'], receipt['route']
+    orchestrator = json.loads(receipt['policy']['request_json']).get('orchestrator_session_id')
+    from ..conversation.mailbox import worker_parent_on
     from ..conversation._store.local import POLICY_PREFIX
     key = POLICY_PREFIX + sid
     def write(conn):
@@ -49,6 +52,8 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
                 raise AuthorityRefusal('storage_unavailable') from exc
             if not same:
                 raise AuthorityRefusal('invalid_params')
+            if interactive_worker and worker_parent_on(conn, sid) != orchestrator:
+                raise AuthorityRefusal('worker_request_conflict', field='request_id')
             return saved, False
         from ..conversation._store.retirement import RETIRED_PREFIX
         if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (RETIRED_PREFIX + sid,)).fetchone():
@@ -64,6 +69,9 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
             from ._local_migration import bind_legacy_target
             bind_legacy_target(holder, conn, receipt, owner)
         policy, entry = receipt['policy'], receipt['entry']
+        parent = _owned_orchestrator(holder, conn, sid, orchestrator, receipt['principal_id'], owner)
+        if interactive_worker and parent is None:
+            raise AuthorityRefusal('invalid_params', field='orchestrator_session_id')
         from datetime import datetime
         started = datetime.fromisoformat(entry['created_at']).timestamp()
         # Auxiliary usage inserts created_source='unknown' when it creates the row
@@ -75,16 +83,35 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
         created = created_source or None
         from ..conversation._store.sessions import _own_profile_name
         conn.execute('''INSERT INTO sessions(id,source,created_source,user_id,session_key,chat_id,chat_type,
-            model,cwd,profile_name,origin_json,started_at) VALUES(?,?,?,?,?,?,'dm',?,?,?,?,?)
+            model,cwd,profile_name,origin_json,started_at,model_config) VALUES(?,?,?,?,?,?,'dm',?,?,?,?,?,?)
             ON CONFLICT(id) DO NOTHING''',
             (sid, policy['source'], created, receipt['principal_id'], route,
              entry['origin']['chat_id'], policy['model'], _row_cwd(policy), _own_profile_name(holder),
-             _json(entry['origin']), started))
+             _json(entry['origin']), started, _json({'_orchestrator_from': parent}) if parent else None))
+        if interactive_worker:
+            conn.execute('INSERT INTO interactive_worker_links(worker, parent) VALUES (?, ?)', (sid, parent))
         conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)",
                      (route, _json(entry), started))
         conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (key, encoded))
         return receipt, True
     return holder._execute_write(write)
+
+
+def _owned_orchestrator(holder, conn, sid, supplied, subject, owner):
+    """Normalize even display-only attribution, but do not grant mailbox access here."""
+    if not supplied:
+        return None
+    from ..conversation._store.compression import compression_root_on
+    from ..conversation.mailbox import local_mail_principal
+    parent = compression_root_on(holder, conn, supplied)
+    if parent == sid or any(not conn.execute(
+            'SELECT 1 FROM sessions WHERE id=? AND archived=0 AND hidden=0', (item,)).fetchone()
+            for item in {supplied, parent}):
+        raise AuthorityRefusal('not_found', field='orchestrator_session_id')
+    principal = local_mail_principal(conn, parent)
+    if not principal or not same_owner(principal, subject, owner):
+        raise AuthorityRefusal('permission_denied', field='orchestrator_session_id')
+    return parent
 
 
 def _row_cwd(policy):

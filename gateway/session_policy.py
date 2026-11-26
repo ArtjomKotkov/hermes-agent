@@ -17,6 +17,7 @@ CREATE_FIELDS = frozenset({'request_id', 'source', 'cwd', 'model', 'toolsets',
                            'yolo', 'safe_mode', 'ignore_user_config',
                            'skills', 'checkpoints', 'accept_hooks', 'pass_session_id', 'follow_profile_config',
                            'service_tier', 'cwd_explicit', 'run_budget', 'verbose', 'row_cwd', 'client_env',
+                           'orchestrator_session_id',
                            'client'})
 # Sections a ``follow_profile_config`` session re-reads from the owning profile's CURRENT config each
 # turn (main's Bot Chat row), credentials included: a frozen key never crosses a profile route change.
@@ -468,6 +469,10 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         from gateway.session_client import client_problem
         if problem := client_problem(params['client']):
             _refuse('client', problem)
+    if 'orchestrator_session_id' in params:
+        orchestrator = params['orchestrator_session_id']
+        if not isinstance(orchestrator, str) or not orchestrator or len(orchestrator) > 256:
+            _refuse('orchestrator_session_id', 'must be a non-empty stored session id')
     launch_skills(params)
     config = present_sections(json.loads(json.dumps(config)))
     picked_route = {'model', 'provider', 'base_url'} & set(_without_auto_pick(params))

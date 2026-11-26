@@ -1,4 +1,5 @@
 import { ambientOwnerConnectionId, type ProfileScope } from '@/api/client'
+import type { SessionOwnerRoute } from '@/store/session-request-router'
 
 /**
  * Single-flight guard for `session.resume`, keyed by backend connection + STORED id.
@@ -38,9 +39,18 @@ const _inFlightResumeByStoredSessionId = new Map<string, SessionResumeFlight>()
 export function singleFlightSessionResume<T>(
   storedSessionId: string,
   run: () => Promise<T>,
-  options?: { requiresMessages?: boolean; scope?: ProfileScope }
+  options?: { exactOwner?: SessionOwnerRoute; requiresMessages?: boolean; scope?: ProfileScope }
 ): Promise<T> {
-  const flightKey = JSON.stringify([flightConnectionId(options?.scope), storedSessionId])
+  const exactOwner = options?.exactOwner
+
+  // Exact snapshots cannot join a connection-only flight: only the exact
+  // socket and backend profile are evidence of the displayed source.
+  const flightKey = JSON.stringify(
+    exactOwner
+      ? [exactOwner.connectionId, storedSessionId, exactOwner.profile, exactOwner.targetProfile ?? exactOwner.profile]
+      : [flightConnectionId(options?.scope), storedSessionId]
+  )
+
   const existing = _inFlightResumeByStoredSessionId.get(flightKey)
 
   if (existing && (!options?.requiresMessages || existing.includesMessages)) {

@@ -9162,6 +9162,18 @@
             "title": "Hidden",
             "type": "boolean"
           },
+          "orchestrator_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Orchestrator Session Id"
+          },
           "follow_profile_config": {
             "anyOf": [
               {
@@ -9243,6 +9255,42 @@
           }
         },
         "title": "CanonicalCreateParams",
+        "type": "object"
+      },
+      "CanonicalCreateWorkerParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "request_id",
+          "title"
+        ],
+        "title": "CanonicalCreateWorkerParams",
         "type": "object"
       },
       "CanonicalEventsParams": {
@@ -9620,6 +9668,83 @@
           "scope"
         ],
         "title": "CanonicalListResult",
+        "type": "object"
+      },
+      "CanonicalMailboxInboxParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "After"
+          },
+          "limit": {
+            "default": 3,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "CanonicalMailboxInboxParams",
+        "type": "object"
+      },
+      "CanonicalMailboxInboxResult": {
+        "additionalProperties": false,
+        "properties": {
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/SessionMailItem"
+            },
+            "title": "Messages",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "messages",
+          "next_cursor",
+          "has_more"
+        ],
+        "title": "CanonicalMailboxInboxResult",
         "type": "object"
       },
       "CanonicalModelOverride": {
@@ -11619,6 +11744,18 @@
             "const": "hermes-gateway-v1",
             "title": "Desktop Protocol",
             "type": "string"
+          },
+          "supports_orchestrator_links": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supports Orchestrator Links"
           },
           "source": {
             "anyOf": [
@@ -40255,6 +40392,72 @@
         "title": "SessionLiveInfo",
         "type": "object"
       },
+      "SessionMailItem": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "sender": {
+            "title": "Sender",
+            "type": "string"
+          },
+          "recipient": {
+            "title": "Recipient",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "sender_title": {
+            "title": "Sender Title",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "report",
+              "question",
+              "reply"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply To"
+          },
+          "sent_at": {
+            "title": "Sent At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "sender",
+          "recipient",
+          "request_id",
+          "sender_title",
+          "text",
+          "kind",
+          "reply_to",
+          "sent_at"
+        ],
+        "title": "SessionMailItem",
+        "type": "object"
+      },
       "SessionMostRecentParams": {
         "additionalProperties": false,
         "properties": {
@@ -51403,6 +51606,24 @@
       }
     },
     {
+      "name": "session.create_worker",
+      "summary": "Create an independent, empty interactive chat linked to session_id, inheriting its workspace and model selection. An existing title cannot redirect the request to another chat. No prompt is sent.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalCreateWorkerParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalSnapshot"
+        }
+      }
+    },
+    {
       "name": "session.detach",
       "summary": "Drop this connection's subscription; a stale subscription id answers detached=false. end_reason (snake_case): the viewer is closing the conversation; the last viewer leaving an idle local session ends its row with that reason.",
       "params": [
@@ -51507,6 +51728,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalListResult"
+        }
+      }
+    },
+    {
+      "name": "session.mailbox.inbox",
+      "summary": "Read passive incoming mail for an authorized linked chat. Never starts a turn.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalMailboxInboxParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalMailboxInboxResult"
         }
       }
     },

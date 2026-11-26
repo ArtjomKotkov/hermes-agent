@@ -490,8 +490,14 @@ class SessionRecord:
             if not (compact and column in COMPACT_EXCLUDED_COLUMNS)
         }
 
+    @property
+    def orchestrator_from(self) -> Optional[SessionId]:
+        orchestrator = self.model_config.get("_orchestrator_from")
+        return SessionId(orchestrator) if isinstance(orchestrator, str) and orchestrator else None
+
     def _marker_cells(self) -> dict[str, JsonValue]:
-        return {key: value for key, value in (("_reset_from", self.reset_from), ("_branched_from", self.branched_from)) if value}
+        return {key: value for key, value in (("_reset_from", self.reset_from), ("_branched_from", self.branched_from),
+                                               ("_orchestrator_from", self.orchestrator_from)) if isinstance(value, str) and value}
 
 
 @dataclass(frozen=True, slots=True)
@@ -516,6 +522,8 @@ class SessionQuery:
     local_created_sources: Optional[tuple[str, ...]] = None
     #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
+    # Project trees show deliberately created worker chats before their first message.
+    include_empty_orchestrator_workers: bool = False
 
 
 @dataclass(frozen=True, slots=True)

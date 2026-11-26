@@ -54,6 +54,7 @@ CAPABILITY_ATTRIBUTES: tuple[str, ...] = (
     "sessions",
     "messages",
     "lineage",
+    "mailbox",
     "search",
     "usage",
     "usage_analytics",

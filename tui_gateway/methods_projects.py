@@ -340,6 +340,7 @@ def _project_tree_row(entry) -> dict:
         "id": s.session_id, "_lineage_root_id": entry.lineage_root_id,
         "_lineage_ids": list(entry.lineage_ids) or None,
         "parent_session_id": s.parent_session_id, "_reset_from": s.reset_from, "_branched_from": s.branched_from,
+        "_orchestrator_from": s.orchestrator_from,
         "title": s.title, "preview": entry.preview,
         "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": entry.last_active or s.started_at or 0,
         "source": s.source, "archived": bool(s.archived),
@@ -359,7 +360,8 @@ def _project_tree_inputs(
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
     rows = persistence.sessions.list_sessions(
         SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
-                     exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False),
+                     exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
+                     include_empty_orchestrator_workers=True),
         SessionWindow(limit=session_limit, offset=0), compact_rows=True)
     sessions = [_project_tree_row(r) for r in rows]
     # Parallel-warm the git cache so build_tree's resolver doesn't cold-probe each cwd in turn.

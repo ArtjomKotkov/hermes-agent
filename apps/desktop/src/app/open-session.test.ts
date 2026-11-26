@@ -35,7 +35,13 @@ vi.mock('./routes', () => ({
   sessionRoute: (id: string) => `/c/${encodeURIComponent(id)}`
 }))
 
-import { $activeSessionId, $selectedStoredSessionId, $sessionResumeRequest } from '@/store/session'
+import {
+  $activeSessionId,
+  $lastReadAtBySessionId,
+  $selectedStoredSessionId,
+  $sessionResumeRequest,
+  $unreadFinishedSessionIds
+} from '@/store/session'
 import { _resetUserSessionOpenForTests, currentUserSessionOpen } from '@/store/session-open-intent'
 
 import { openSession, openSessionFromPicker, openSessionIntentFromModifiers } from './open-session'
@@ -329,5 +335,26 @@ describe('openSession marks a chat the person opened', () => {
     openSession('s1', navigate, 'window')
     expect(openSessionInNewWindow).toHaveBeenCalledWith('s1')
     expect(currentUserSessionOpen()).toBe(before)
+  })
+
+  it('routes a source-scoped main open without marking or retagging its bare ID', () => {
+    const id = 'shared-sender'
+    const unread = $unreadFinishedSessionIds.get()
+    const lastReadAt = $lastReadAtBySessionId.get()
+    $unreadFinishedSessionIds.set([id])
+    setSessionTileWorkspaceScope.mockClear()
+    navigate.mockClear()
+
+    try {
+      openSession(id, navigate, 'main', undefined, { skipUnscopedSideEffects: true })
+
+      expect(navigate).toHaveBeenCalledWith(`/c/${id}`)
+      expect($unreadFinishedSessionIds.get()).toEqual([id])
+      expect($lastReadAtBySessionId.get()).toBe(lastReadAt)
+      expect(setSessionTileWorkspaceScope).not.toHaveBeenCalled()
+    } finally {
+      $unreadFinishedSessionIds.set(unread)
+      $lastReadAtBySessionId.set(lastReadAt)
+    }
   })
 })

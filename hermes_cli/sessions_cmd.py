@@ -1454,7 +1454,13 @@ def _cmd_adopt(args):
     return cmd_adopt(args)
 
 
+def _cmd_create_worker(args):
+    from hermes_cli.sessions_create_worker import cmd_create_worker
+    return cmd_create_worker(args)
+
+
 _PRE_DB_HANDLERS = {
+    "create-worker": _cmd_create_worker,  # the gateway owns creation, not the CLI
     "repair": _cmd_repair, "recover": _cmd_recover, "import": _cmd_import,
     "repair-profiles": _cmd_repair_profiles,  # opens every profile's store itself
     "set-journal-mode": _cmd_set_journal_mode,  # offline: must not open the store it converts

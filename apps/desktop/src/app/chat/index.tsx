@@ -81,6 +81,7 @@ import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
+import { useSessionMailbox } from './session-mailbox'
 import { useSessionView } from './session-view'
 import { SessionActionsMenu } from './sidebar/session-actions-menu'
 import { routedSessionIsLoading, threadLoadingState } from './thread-loading'
@@ -507,6 +508,25 @@ function ComposerHeartField() {
   )
 }
 
+function mailboxTarget(
+  gatewaySwapTarget: unknown,
+  routeSessionMismatch: boolean,
+  selectedSessionId: string | null,
+  transcriptStoredSessionId: string | null
+): string | null {
+  return !gatewaySwapTarget && !routeSessionMismatch && selectedSessionId === transcriptStoredSessionId
+    ? transcriptStoredSessionId
+    : null
+}
+
+const ConversationThread = memo(function ConversationThread({ mailbox, ...props }: React.ComponentProps<typeof Thread> & {
+  mailbox: string | null
+}) {
+  const { entries, status } = useSessionMailbox(props.sessionId ?? null, mailbox)
+
+  return <Thread {...props} linkedEntries={entries} linkedStatus={status} />
+})
+
 const ChatViewContent = memo(function ChatViewContent({
   className,
   gateway,
@@ -822,12 +842,13 @@ const ChatViewContent = memo(function ChatViewContent({
           data-slot="composer-bounds"
           {...dropHandlers}
         >
-          <Thread
+          <ConversationThread
             clampToComposer={showChatBar}
             cwd={currentCwd}
             gateway={gateway}
             intro={showIntro ? { personality: introPersonality, seed: introSeed } : undefined}
             loading={threadLoading}
+            mailbox={mailboxTarget(gatewaySwapTarget, routeSessionMismatch, selectedSessionId, transcriptStoredSessionId)}
             onBranchInNewChat={onBranchInNewChat}
             onCancel={haltRun}
             onDismissError={onDismissError}
@@ -842,8 +863,7 @@ const ChatViewContent = memo(function ChatViewContent({
           )}
           {showChatBar && <ScrollToBottomButton sessionId={activeSessionId} />}
           <ComposerHeartField />
-          {/* A session drag hovering an EDGE hands the visual to the zone
-              target; the link overlay shows only for the center region. */}
+          {/* The link overlay covers only the center drop region. */}
           <ChatDropOverlay kind={overlayKind} />
         </div>
         {/* Docked composers overlay their pane; the shared float escapes pane

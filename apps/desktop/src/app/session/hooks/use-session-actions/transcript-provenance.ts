@@ -6,10 +6,12 @@ export type TranscriptProvenanceScope =
   string | null | undefined | { connectionId?: string | null; profile?: string | null }
 
 export function createPersistedDisplayTranscriptProvenance({
+  coverage = 'latest-page',
   lineageRootId,
   scope,
   storedSessionId
 }: {
+  coverage?: PersistedDisplayTranscriptProvenance['coverage']
   storedSessionId: string
   lineageRootId: string | null
   scope: TranscriptProvenanceScope
@@ -19,7 +21,7 @@ export function createPersistedDisplayTranscriptProvenance({
 
   return {
     connectionId,
-    coverage: 'latest-page',
+    coverage,
     lineageRootId,
     profile: rawProfile?.trim() || 'default',
     source: 'persisted-display',

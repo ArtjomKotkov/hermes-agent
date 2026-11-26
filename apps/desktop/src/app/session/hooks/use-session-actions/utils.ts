@@ -18,7 +18,6 @@ import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
-import { $projectTree } from '@/store/projects'
 import {
   $cronSessions,
   $currentCwd,
@@ -66,6 +65,7 @@ import type { SessionCreateResponse, SessionInfo, SessionResumeResult, SessionRu
 
 import type { ClientSessionState } from '../../../types'
 
+import { cachedSessionRow } from './cached-session-row'
 import {
   committedReplyCovers,
   isStrictAnswerTextExtension,
@@ -1889,41 +1889,14 @@ function upsertResolvedSession(
 // preview rows on a collapsed project plus the drill-in lane rows. These are
 // the only rows guaranteed to name their owning profile (the gateway stamps
 // the request scope onto them), so owner resolution has to see them.
-function projectTreeSessions(): SessionInfo[] {
-  return $projectTree
-    .get()
-    .flatMap(project => [
-      ...(project.previewSessions ?? []),
-      ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
-    ])
-}
-
-// The best cached row for a stored id, across every list that can hold one.
-// "Best" means self-describing: the same conversation can appear both as an
-// ownerless legacy Recents copy and as a profile-stamped project-tree row, and
-// picking the ownerless one throws away the only routing information we have.
-export function cachedSessionRow(storedSessionId: string): SessionInfo | undefined {
-  const candidates = [
-    ...$sessions.get(),
-    ...$cronSessions.get(),
-    ...$messagingSessions.get(),
-    ...projectTreeSessions()
-  ].filter(session => sessionMatchesStoredId(session, storedSessionId))
-
-  return (
-    candidates.find(session => session.connection_id?.trim()) ??
-    candidates.find(session => session.profile?.trim()) ??
-    candidates[0]
-  )
-}
-
 export type StoredSessionProbe = { status: 'found'; session: SessionInfo } | { status: 'gone' | 'inconclusive' }
 
 export async function resolveStoredSession(
   storedSessionId: string,
-  ownerRoute?: SessionProfileRoute
+  ownerRoute?: SessionProfileRoute,
+  options?: { skipScopedCacheWrite?: boolean }
 ): Promise<SessionInfo | undefined> {
-  const result = await probeStoredSession(storedSessionId, ownerRoute)
+  const result = await probeStoredSession(storedSessionId, ownerRoute, options)
 
   return result.status === 'found' ? result.session : undefined
 }
@@ -1935,7 +1908,8 @@ export async function resolveStoredSession(
  *  ids that live on a profile not yet listed (#125678). */
 export async function probeStoredSession(
   storedSessionId: string,
-  ownerRoute?: SessionProfileRoute
+  ownerRoute?: SessionProfileRoute,
+  options?: { skipScopedCacheWrite?: boolean }
 ): Promise<StoredSessionProbe> {
   let allGone = true
 
@@ -1969,7 +1943,12 @@ export async function probeStoredSession(
       const session = await getSession(storedSessionId, scope)
       session.profile = normalizeProfileKey(ownerRoute.profile)
       session.connection_id = ownerRoute.connectionId
-      upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
+
+      // An exact resume can display the scoped row without replacing its
+      // same-ID twin in the sidebar's bare-ID cache.
+      if (!options?.skipScopedCacheWrite) {
+        upsertResolvedSession(session, storedSessionId, tombstoneGenerationsAtRequestStart)
+      }
 
       return { status: 'found', session }
     } catch (error) {

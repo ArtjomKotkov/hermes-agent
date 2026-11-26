@@ -779,6 +779,30 @@ def test_projects_tree_leaves_messaging_sessions_to_their_own_section(monkeypatc
     assert [s["id"] for s in home["previewSessions"]] == ["local-chat"]
 
 
+def test_project_snapshots_preserve_the_workers_orchestrator_link(tmp_path):
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    folder = tmp_path / "orchestration"
+    folder.mkdir()
+    project = _call("projects.create", {"name": "Orchestration", "folders": [str(folder)]})["project"]
+    with open_persistence(profile_scope()) as db:
+        for sid in ("orchestrator", "worker", "unlinked-draft"):
+            seed_session(db, sid, "desktop", cwd=str(folder))
+        seed_messages(db, "orchestrator", {"role": "user", "content": "Start a worker"})
+        db.sessions.patch_model_config("worker", {"_orchestrator_from": "orchestrator"})
+
+    preview = next(p for p in _call("projects.tree")["projects"] if p["id"] == project["id"])
+    hydrated = _call("projects.project_sessions", {"project_id": project["id"]})["project"]
+    lane_rows = [row for repo in hydrated["repos"] for group in repo["groups"] for row in group["sessions"]]
+
+    def links(rows):
+        return {row["id"]: row.get("_orchestrator_from") for row in rows}
+
+    expected = {"orchestrator": None, "worker": "orchestrator"}
+    assert (links(preview["previewSessions"]), links(lane_rows)) == (expected, expected)
+
+
 def test_project_tree_rows_name_every_lineage_segment():
     """A row names its segments in ``_lineage_ids`` whether or not it has a compression root: a compression tip
     carries its chain, a local conversation reset once carries both segments with no root, a plain row None."""

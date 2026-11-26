@@ -673,3 +673,4 @@ export interface SpawnTreeLoadResponse {
   started_at?: null | number
   subagents?: unknown[]
 }
+export type { CanonicalMailboxInboxResult } from './gateway-contract.generated'

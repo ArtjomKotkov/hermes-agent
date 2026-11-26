@@ -1,7 +1,8 @@
-import { type MutableRefObject, useEffect, useRef } from 'react'
+import { useStore } from '@nanostores/react'
+import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { isNewChatRoute } from '@/app/routes'
-import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
+import { $resumeReattachSessionId, type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { markSelectionRestore } from '@/store/session-states'
 
@@ -15,7 +16,7 @@ interface RouteResumeOptions {
   currentView: string
   freshDraftReady: boolean
   gatewayState: string | undefined
-  locationPathname: string
+  location: { key?: string; pathname: string }
   resumeSession: (
     sessionId: string,
     focus: boolean,
@@ -48,25 +49,6 @@ interface RouteResumeOptions {
 // genuinely dead backend doesn't hot-loop the resume (MAX_RESUME_RETRIES /
 // resumeRetryDelayMs, shared with useResumeReattach).
 
-// Resume the routed session with the owner route / snapshot mode carried by an
-// explicit resume request for that same session.
-function dispatchRouteResume(
-  resumeSession: RouteResumeOptions['resumeSession'],
-  routedSessionId: string,
-  sessionResumeRequest: SessionResumeRequest | null,
-  explicitlyRequested: boolean
-): void {
-  const ownerRoute = sessionResumeRequest?.sessionId === routedSessionId ? sessionResumeRequest.ownerRoute : undefined
-
-  if (explicitlyRequested && sessionResumeRequest?.authoritativeSnapshot) {
-    void resumeSession(routedSessionId, true, ownerRoute, { authoritativeSnapshot: true })
-  } else if (ownerRoute) {
-    void resumeSession(routedSessionId, true, ownerRoute)
-  } else {
-    void resumeSession(routedSessionId, true)
-  }
-}
-
 // HashRouter boot edge case: pathname briefly reads `/` before the hash is
 // parsed. If the hash references a real session, defer; resume picks it up
 // next tick. Without this, ctrl+R on `#/:sessionId` flashes 5 loading states.
@@ -96,7 +78,7 @@ export function useRouteResume({
   currentView,
   freshDraftReady,
   gatewayState,
-  locationPathname,
+  location: { key: locationKey, pathname: locationPathname },
   resumeSession,
   resumeFailedSessionId,
   resumeExhaustedSessionId,
@@ -108,6 +90,8 @@ export function useRouteResume({
   startFreshSessionDraft
 }: RouteResumeOptions) {
   const lastPathnameRef = useRef<string | null>(null)
+  const lastLocationKeyRef = useRef<string | undefined>(undefined)
+  const lastRoutedSessionIdRef = useRef<string | null>(null)
   const seenGatewayStateRef = useRef(false)
   const wasGatewayOpenRef = useRef(false)
   // True until the FIRST resume this window dispatches. That resume is the
@@ -127,17 +111,80 @@ export function useRouteResume({
   // never touches this latch, so it can't spuriously trigger the reset).
   const prevResumeExhaustedRef = useRef<string | null>(null)
   const handledResumeRequestRef = useRef(0)
+  const routeRequestRef = useRef<SessionResumeRequest | null>(null)
+  const retiredFailureRef = useRef<string | null>(null)
+  const retiredReattachFailureRef = useRef<string | null>(null)
+  const reattachSessionId = useStore($resumeReattachSessionId)
+  const canReattach = useCallback((sessionId: string) => retiredReattachFailureRef.current !== sessionId, [])
+
+  const resumeRoutedSession = useCallback(
+    (sessionId: string, focus: boolean, _owner?: undefined, options?: ResumeAttemptOptions) => {
+      const request = routeRequestRef.current
+      const matchingRequest = request?.sessionId === sessionId ? request : null
+      const owner = matchingRequest?.ownerRoute
+
+      if (matchingRequest?.authoritativeSnapshot) {
+        return resumeSession(sessionId, focus, owner, { ...options, authoritativeSnapshot: true })
+      }
+
+      if (options) {
+        return resumeSession(sessionId, focus, owner, options)
+      }
+
+      return owner ? resumeSession(sessionId, focus, owner) : resumeSession(sessionId, focus)
+    },
+    [resumeSession]
+  )
+
+  const refreshRouteGeneration = useCallback((pathnameChanged: boolean) => {
+    if (resumeFailedSessionId !== retiredFailureRef.current) {
+      retiredFailureRef.current = null
+    }
+
+    if (reattachSessionId !== retiredReattachFailureRef.current) {
+      retiredReattachFailureRef.current = null
+    }
+
+    if (
+      pathnameChanged || lastLocationKeyRef.current !== locationKey || lastRoutedSessionIdRef.current !== routedSessionId
+    ) {
+      // The store retains the last explicit request. Its pin is only valid for
+      // the route generation that consumed it, not a later visit to the same ID.
+      const request = routeRequestRef.current
+
+      if (request?.ownerRoute) {
+        // A failure latch carries only the ID; it must not arm a bare retry
+        // after the request that actually failed was retired.
+        if (request.sessionId === resumeFailedSessionId) {
+          retiredFailureRef.current = resumeFailedSessionId
+        }
+
+        if (request.sessionId === reattachSessionId) {
+          retiredReattachFailureRef.current = reattachSessionId
+        }
+      }
+
+      routeRequestRef.current = null
+      retrySessionIdRef.current = null
+      retryAttemptRef.current = 0
+    }
+  }, [locationKey, reattachSessionId, resumeFailedSessionId, routedSessionId])
 
   // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const gatewayOpen = gatewayState === 'open'
     const pathnameChanged = lastPathnameRef.current !== locationPathname
+
+    refreshRouteGeneration(pathnameChanged)
+
     // Fire only on a genuine closed->open transition (a reconnect). seenGatewayStateRef
     // stays false until the first effect run, so a session that mounts with the gateway
     // already open is not mistaken for "became open" and does not double-resume with the
     // pathname-driven initial resume below.
     const gatewayBecameOpen = seenGatewayStateRef.current && !wasGatewayOpenRef.current && gatewayOpen
     lastPathnameRef.current = locationPathname
+    lastLocationKeyRef.current = locationKey
+    lastRoutedSessionIdRef.current = routedSessionId
     seenGatewayStateRef.current = true
     wasGatewayOpenRef.current = gatewayOpen
 
@@ -205,6 +252,8 @@ export function useRouteResume({
       if ((gatewayBecameOpen || explicitlyRequested || !alreadyActive) && shouldResume && !creatingSessionRef.current) {
         if (explicitlyRequested) {
           handledResumeRequestRef.current = sessionResumeRequest.sequence
+          routeRequestRef.current = sessionResumeRequest
+          retryAttemptRef.current = 0
         }
 
         // The window's FIRST resume re-attaches the pre-reload route rather
@@ -218,7 +267,7 @@ export function useRouteResume({
 
         bootResumeRef.current = false
 
-        dispatchRouteResume(resumeSession, routedSessionId, sessionResumeRequest, explicitlyRequested)
+        void resumeRoutedSession(routedSessionId, true)
       }
 
       return
@@ -250,8 +299,10 @@ export function useRouteResume({
     currentView,
     freshDraftReady,
     gatewayState,
+    locationKey,
     locationPathname,
-    resumeSession,
+    refreshRouteGeneration,
+    resumeRoutedSession,
     sessionResumeRequest,
     routedSessionId,
     runtimeIdByStoredSessionIdRef,
@@ -295,7 +346,10 @@ export function useRouteResume({
     }
 
     const stranded =
-      Boolean(routedSessionId) && resumeFailedSessionId === routedSessionId && !creatingSessionRef.current
+      Boolean(routedSessionId) &&
+      resumeFailedSessionId === routedSessionId &&
+      resumeFailedSessionId !== retiredFailureRef.current &&
+      !creatingSessionRef.current
 
     if (!stranded) {
       // Route moved off the stranded session (or it recovered) — reset the
@@ -333,9 +387,12 @@ export function useRouteResume({
     const attempt = retryAttemptRef.current
     const sessionId = routedSessionId as string
 
+    const request = routeRequestRef.current
+
     const timer = setTimeout(() => {
       // Re-check liveness at fire time: a resume may have landed while we waited.
       if (
+        routeRequestRef.current !== request ||
         creatingSessionRef.current ||
         selectedStoredSessionIdRef.current !== sessionId ||
         activeSessionIdRef.current !== null
@@ -351,7 +408,7 @@ export function useRouteResume({
       // having fired. A flapping backend could then hit MAX in a couple of
       // re-renders with far fewer than MAX real attempts. (Point 3)
       retryAttemptRef.current += 1
-      void resumeSession(sessionId, true)
+      void resumeRoutedSession(sessionId, true)
     }, resumeRetryDelayMs(attempt))
 
     return () => clearTimeout(timer)
@@ -360,7 +417,9 @@ export function useRouteResume({
     creatingSessionRef,
     currentView,
     gatewayState,
-    resumeSession,
+    locationKey,
+    locationPathname,
+    resumeRoutedSession,
     resumeFailedSessionId,
     resumeExhaustedSessionId,
     routedSessionId,
@@ -370,11 +429,15 @@ export function useRouteResume({
   useResumeReattach({
     activeSessionId,
     activeSessionIdRef,
+    canReattach,
     creatingSessionRef,
     currentView,
     gatewayState,
-    resumeSession,
+    reattachSessionId,
+    resumeSession: resumeRoutedSession,
     routedSessionId,
     selectedStoredSessionIdRef
   })
+
+  return resumeRoutedSession
 }

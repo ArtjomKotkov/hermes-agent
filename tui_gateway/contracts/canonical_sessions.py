@@ -19,6 +19,34 @@ class CanonicalSessionParams(ProfileParams):
     session_id: str
 
 
+class CanonicalCreateWorkerParams(CanonicalSessionParams):
+    request_id: str
+    title: str
+
+
+class CanonicalMailboxInboxParams(CanonicalSessionParams):
+    after: str | None = None
+    limit: int = 3
+
+
+class SessionMailItem(Result):
+    id: str
+    sender: str
+    recipient: str
+    request_id: str
+    sender_title: str
+    text: str
+    kind: Literal['report', 'question', 'reply']
+    reply_to: str | None
+    sent_at: float
+
+
+class CanonicalMailboxInboxResult(Result):
+    messages: list[SessionMailItem]
+    next_cursor: str | None
+    has_more: bool
+
+
 class CanonicalCreateParams(ProfileParams):
     request_id: str | None = None
     source: Literal['cli', 'tui', 'gui', 'acp', 'tool', 'oneshot'] = 'cli'
@@ -44,6 +72,8 @@ class CanonicalCreateParams(ProfileParams):
     editor: dict[str, JsonValue] | None = None
     title: str | None = None
     hidden: bool = False
+    # Display relationship only: no history copy, authority, or cascade deletion.
+    orchestrator_session_id: str | None = None
     follow_profile_config: bool | None = None
     service_tier: str | None = None
     cwd_explicit: bool | None = None
@@ -114,6 +144,7 @@ class CanonicalPendingPrompt(Result):
 
 class CanonicalSnapshotInfo(SessionInventoryFields):
     desktop_protocol: Literal['hermes-gateway-v1']
+    supports_orchestrator_links: bool | None = None
     source: str | None = None
     model: str | None = None
     lazy: bool | None = None
@@ -375,6 +406,12 @@ canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, resul
                      "goes back to its queue place. "
                      "Refusals: admission_started, session_idle, steer_unavailable (no agent to take "
                      "it: the admission stays queued), unsupported_control, not_found.")
+canonical_method('session.create_worker', params=CanonicalCreateWorkerParams, result=CanonicalSnapshot,
+                 doc="Create an independent, empty interactive chat linked to session_id, inheriting its "
+                     "workspace and model selection. An existing title cannot redirect the request to "
+                     "another chat. No prompt is sent.")
+canonical_method('session.mailbox.inbox', params=CanonicalMailboxInboxParams, result=CanonicalMailboxInboxResult,
+                 doc="Read passive incoming mail for an authorized linked chat. Never starts a turn.")
 canonical_method('prompt.replace_queued', params=CanonicalReplaceQueuedParams, result=AdmissionStatus,
                  doc="Cancel a still-queued admission and admit the edited prompt as a new admission "
                      "at the back of the FIFO, in one write bound to the replaced admission. "

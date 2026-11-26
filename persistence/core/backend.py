@@ -13,6 +13,7 @@ from ..authority.bindings import SessionBindingRepository
 from ..authority.coordination import CoordinationRepository
 from ..authority.runtime import SessionRuntimeRepository
 from ..conversation.lineage import LineageRepository
+from ..conversation.mailbox import MailboxRepository
 from ..conversation.messages import MessageRepository
 from ..conversation.search import SessionSearch
 from ..conversation.sessions import SessionRepository
@@ -51,6 +52,7 @@ class PersistenceStore(Protocol):
     sessions: SessionRepository
     messages: MessageRepository
     lineage: LineageRepository
+    mailbox: MailboxRepository
     search: SessionSearch
     usage: UsageRepository
     usage_analytics: UsageAnalytics

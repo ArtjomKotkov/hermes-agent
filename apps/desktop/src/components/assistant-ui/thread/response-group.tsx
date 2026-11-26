@@ -1,7 +1,8 @@
 import { ThreadPrimitive, useAuiState } from '@assistant-ui/react'
-import { type ComponentProps, createContext, useMemo } from 'react'
+import { type ComponentProps, createContext, Fragment, useMemo } from 'react'
 
 import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
+import { TimedThreadCards, type TimedThreadEntry } from './timed-thread-entry'
 
 interface GroupMessage {
   role: string
@@ -24,6 +25,7 @@ export function responseMessageRole(message: GroupMessage): string {
 export const ResponseMessageIds = createContext<readonly string[]>([])
 
 interface ResponseMessagesProps {
+  entriesBefore?: ReadonlyMap<number, readonly TimedThreadEntry[]>
   components: ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
   indices: readonly number[]
 }
@@ -43,7 +45,7 @@ interface ResponseSection {
 }
 
 /** Keep message runtimes intact; only their visual container and footer are shared. */
-export function ResponseMessages({ components, indices }: ResponseMessagesProps) {
+export function ResponseMessages({ components, entriesBefore, indices }: ResponseMessagesProps) {
   const signature = useAuiState(s =>
     JSON.stringify(
       indices.flatMap(index => {
@@ -94,12 +96,18 @@ export function ResponseMessages({ components, indices }: ResponseMessagesProps)
       <ResponseMessageIds.Provider key={section.key} value={section.assistantIds}>
         <div className="group flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group">
           {section.indices.map(index => (
-            <ThreadPrimitive.MessageByIndex components={components} index={index} key={index} />
+            <Fragment key={index}>
+              <TimedThreadCards entries={entriesBefore?.get(index)} />
+              <ThreadPrimitive.MessageByIndex components={components} index={index} />
+            </Fragment>
           ))}
         </div>
       </ResponseMessageIds.Provider>
     ) : (
-      <ThreadPrimitive.MessageByIndex components={components} index={section.indices[0]!} key={section.key} />
+      <Fragment key={section.key}>
+        <TimedThreadCards entries={entriesBefore?.get(section.indices[0]!)} />
+        <ThreadPrimitive.MessageByIndex components={components} index={section.indices[0]!} />
+      </Fragment>
     )
   )
 }

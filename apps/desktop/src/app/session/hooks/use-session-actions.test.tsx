@@ -118,6 +118,7 @@ import { pinnedOwnerCount, pinnedStoredSessionIdsForOwner, releaseStoredSessionP
 import { applySessionInfoStatePatch, sessionInfoStatePatch } from './use-message-stream/utils'
 import { captureSteeringSession } from './use-prompt-actions/steering-session'
 import { useSessionActions } from './use-session-actions'
+import { registerExactResumeCases, storedSession } from './use-session-actions/exact-resume-cases'
 import {
   createPersistedDisplayTranscriptProvenance,
   suppressTranscriptForView,
@@ -134,7 +135,8 @@ vi.mock('@/hermes', async importOriginal => ({
   getLatestSessionMessages: vi.fn(),
   listAllProfileSessions: vi.fn(),
   setApiRequestProfile: vi.fn(),
-  setSessionArchived: vi.fn()
+  setSessionArchived: vi.fn(),
+  setSessionUnreadRemote: vi.fn()
 }))
 
 vi.mock('@/store/profile', async importOriginal => ({
@@ -175,25 +177,6 @@ type HarnessHandle = Pick<
   | 'startFreshSessionDraft'
 > &
   Pick<ReturnType<typeof useSessionActions>, 'submitTextToNewSession'>
-
-function storedSession(overrides: Partial<SessionInfo> = {}): SessionInfo {
-  return {
-    ended_at: null,
-    id: 'stored-1',
-    input_tokens: 0,
-    is_active: false,
-    last_active: 1,
-    message_count: 0,
-    model: null,
-    output_tokens: 0,
-    preview: null,
-    source: 'desktop',
-    started_at: 1,
-    title: 'stored',
-    tool_call_count: 0,
-    ...overrides
-  }
-}
 
 function Harness({
   activeSessionId = null,
@@ -4643,6 +4626,8 @@ describe('resumeSession warm-cache mapping integrity', () => {
     expect(takeSessionDraft('stored-A').text).toBe('keep typing')
     clearSessionDraft('stored-A')
   })
+
+  registerExactResumeCases(ResumeHarness)
 
   it('re-arms a pending clarify in place on the warm session.activate path', async () => {
     const runtimeIdByStoredSessionIdRef: MutableRefObject<Map<string, string>> = {

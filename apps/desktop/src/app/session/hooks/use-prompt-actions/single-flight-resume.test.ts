@@ -90,6 +90,27 @@ describe('singleFlightSessionResume', () => {
     ])
   })
 
+  it('shares exact snapshots only with the same routed owner', async () => {
+    const owner = { connectionId: 'remote', profile: 'work', targetProfile: 'server-work' }
+    const plain = vi.fn(async () => 'connection-only')
+    const exact = vi.fn(async () => 'exact source')
+    const twin = vi.fn(async () => 'other profile')
+    const plainFlight = singleFlightSessionResume('shared', plain, { scope: owner, requiresMessages: true })
+    const exactFlight = singleFlightSessionResume('shared', exact, { exactOwner: owner, requiresMessages: true })
+    const joinedFlight = singleFlightSessionResume('shared', exact, { exactOwner: { ...owner }, requiresMessages: true })
+
+    const twinFlight = singleFlightSessionResume('shared', twin, {
+      exactOwner: { ...owner, targetProfile: 'twin-profile' },
+      requiresMessages: true
+    })
+
+    expect(joinedFlight).toBe(exactFlight)
+    await expect(Promise.all([plainFlight, exactFlight, twinFlight])).resolves.toEqual([
+      'connection-only', 'exact source', 'other profile'
+    ])
+    expect(exact).toHaveBeenCalledTimes(1)
+  })
+
   it('coalesces a scoped foreground resume with an unscoped recovery for the same runtime under a non-default profile', async () => {
     // use-session-actions passes the owner scope; submit/rewind recovery and
     // the route resolver pass none. Both dial the same socket, so they must

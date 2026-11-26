@@ -48,6 +48,7 @@ import { PendingApprovalStack } from '../tool/approval'
 
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { holdSessionSwitching } from './session-switching'
+import { noTimedEntries, TimedThreadCards, type TimedThreadEntry, TimedThreadTail, useThreadTimedEntries } from './timed-thread-entry'
 import { resolveShowEarlierAction, shouldAutoShowEarlier, useTranscriptWindow } from './transcript-window'
 import { useMessagesBelow } from './use-messages-below'
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
@@ -267,6 +268,8 @@ interface ThreadMessageListProps {
   clampToComposer: boolean
   components: ThreadMessageComponents
   emptyPlaceholder?: ReactNode
+  linkedEntries?: readonly TimedThreadEntry[]
+  linkedStatus?: ReactNode
   loadingIndicator?: ReactNode
   sessionId?: string | null
   sessionKey?: string | null
@@ -446,6 +449,7 @@ export function turnRowKeys(rowKeySignature: string, structuralSignature: string
 
 interface TurnRowProps {
   components: ThreadMessageComponents
+  entriesBefore?: ReadonlyMap<number, readonly TimedThreadEntry[]>
   group: MessageGroup
   resetKey: string
   virtualized: boolean
@@ -478,7 +482,7 @@ interface TurnRowProps {
 // The live tail (newest turns) is exempt: virtualizing a turn whose final
 // size hasn't been remembered yet snaps it to a stale height when it scrolls
 // off, drifting stick-to-bottom up over old turns. See liveTailStart.
-const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized }: TurnRowProps) {
+const TurnRow = memo(function TurnRow({ components, entriesBefore, group, resetKey, virtualized }: TurnRowProps) {
   return (
     <div
       className={cn(
@@ -493,26 +497,20 @@ const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized
             className="composer-human-ai-pair-container relative flex min-w-0 flex-col gap-(--conversation-turn-gap)"
             data-slot="aui_turn-pair"
           >
-            <ResponseMessages components={components} indices={group.indices} />
+            <ResponseMessages components={components} entriesBefore={entriesBefore} indices={group.indices} />
           </div>
         ) : (
-          <ThreadPrimitive.MessageByIndex components={components} index={group.index} />
+          <>
+            <TimedThreadCards entries={entriesBefore?.get(group.index)} />
+            <ThreadPrimitive.MessageByIndex components={components} index={group.index} />
+          </>
         )}
       </MessageRenderBoundary>
     </div>
   )
 })
 
-const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
-  clampToComposer,
-  components,
-  emptyPlaceholder,
-  loadingIndicator,
-  sessionId = null,
-  scrollProfile,
-  sessionKey,
-  sessionLoading = false
-}) => {
+function useThreadRowSignatures() {
   // TWO signatures, deliberately split. The STRUCTURAL one (ids/roles/count)
   // changes only when messages are added/removed/swapped — it keys the error
   // boundaries and the row identity. The WEIGHT one (parts + character cost)
@@ -528,14 +526,35 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const weightSignature = useAuiState(s =>
     s.thread.messages.map(message => messagePaintWeight(message.content)).join(',')
   )
+  const rowKeySignature = useAuiState(s => s.thread.messages.map(transcriptRowKey).join('\n'))
+
+  return { structuralSignature, weightSignature, rowKeySignature }
+}
+
+function showEmptyThread(groups: number, linkedEntries: number, placeholder: ReactNode): boolean {
+  return groups === 0 && linkedEntries === 0 && Boolean(placeholder)
+}
+
+const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
+  clampToComposer,
+  components,
+  emptyPlaceholder,
+  linkedEntries = noTimedEntries,
+  linkedStatus,
+  loadingIndicator,
+  sessionId = null,
+  scrollProfile,
+  sessionKey,
+  sessionLoading = false
+}) => {
+  const { structuralSignature, weightSignature, rowKeySignature } = useThreadRowSignatures()
 
   const { t } = useI18n()
   // Row structure is memoized on the STRUCTURAL signature only, so streaming
   // part-appends can't churn group identity (that would defeat the rows memo
   // below on every tick). Weights are folded in separately for the budget.
   const groups = useMemo(() => buildGroups(structuralSignature), [structuralSignature])
-  const rowKeySignature = useAuiState(s => s.thread.messages.map(transcriptRowKey).join('\n'))
-  const renderEmpty = groups.length === 0 && Boolean(emptyPlaceholder)
+  const renderEmpty = showEmptyThread(groups.length, linkedEntries.length, emptyPlaceholder)
 
   // use-stick-to-bottom owns scrollTop (single writer): follow while locked,
   // escape on user scroll-up, re-lock at bottom. Snap instantly, not spring — a
@@ -563,6 +582,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   )
 
   const { olderAvailable, expandWindow, isHistorical, returnToLatest } = useTranscriptWindow()
+
+  const { entriesBefore, tail } = useThreadTimedEntries(linkedEntries, olderAvailable)
 
   useEffect(() => {
     $mountedTranscriptPanes.set($mountedTranscriptPanes.get() + 1)
@@ -1587,16 +1608,21 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const rows = useMemo(() => {
     const rowKeys = turnRowKeys(rowKeySignature, structuralSignature)
 
-    return visibleGroups.map((group, indexInVisible) => (
-      <TurnRow
-        components={components}
-        group={group}
-        key={rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id}
-        resetKey={structuralSignature}
-        virtualized={indexInVisible < tailStart}
-      />
-    ))
-  }, [visibleGroups, components, rowKeySignature, structuralSignature, tailStart])
+    return visibleGroups.map((group, indexInVisible) => {
+      const turnId = rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id
+
+      return (
+        <TurnRow
+          components={components}
+          entriesBefore={entriesBefore.size ? entriesBefore : undefined}
+          group={group}
+          key={turnId}
+          resetKey={structuralSignature}
+          virtualized={indexInVisible < tailStart}
+        />
+      )
+    })
+  }, [visibleGroups, components, entriesBefore, rowKeySignature, structuralSignature, tailStart])
 
   useMessagesBelow({ contentRef, scrollRef, isAtBottom, paneVisible, rows, sessionKey, sessionId: scrollSessionId })
   useStickyPromptClip({ contentRef, scrollRef, paneVisible, rows })
@@ -1652,6 +1678,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           ) : (
             rows
           )}
+          <TimedThreadTail entries={tail} historical={isHistorical} status={linkedStatus} />
           <PendingApprovalStack />
           {!renderEmpty && loadingIndicator}
           {!renderEmpty && clampToComposer && (

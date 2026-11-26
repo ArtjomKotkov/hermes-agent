@@ -1,11 +1,12 @@
 import { useStore } from '@nanostores/react'
-import { createContext, memo, useCallback, useContext, useMemo, useRef, useState } from 'react'
+import { createContext, memo, type ReactNode, useCallback, useContext, useMemo, useRef, useState } from 'react'
 
 import { ChatEmptySlot } from '@/components/assistant-ui/chat-empty-slot'
 import { AssistantMessage } from '@/components/assistant-ui/thread/assistant-message'
 import { ThreadMessageList } from '@/components/assistant-ui/thread/list'
 import { BackgroundResumeNotice, CenteredThreadSpinner } from '@/components/assistant-ui/thread/status'
 import { SystemMessage } from '@/components/assistant-ui/thread/system-message'
+import type { TimedThreadEntry } from '@/components/assistant-ui/thread/timed-thread-entry'
 import { ThreadTimeline } from '@/components/assistant-ui/thread/timeline'
 import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
@@ -41,6 +42,8 @@ interface ThreadProps {
   cwd?: string | null
   gateway?: HermesGateway | null
   intro?: IntroProps
+  linkedEntries?: readonly TimedThreadEntry[]
+  linkedStatus?: ReactNode
   loading?: ThreadLoadingState
   onBranchInNewChat?: (messageId: string) => void
   onCancel?: () => Promise<void> | void
@@ -63,6 +66,8 @@ export const Thread = memo(function Thread({
   cwd = null,
   gateway = null,
   intro,
+  linkedEntries,
+  linkedStatus,
   loading,
   onBranchInNewChat,
   onCancel,
@@ -195,6 +200,8 @@ export const Thread = memo(function Thread({
               clampToComposer={clampToComposer}
               components={messageComponents}
               emptyPlaceholder={emptyPlaceholder}
+              linkedEntries={linkedEntries}
+              linkedStatus={linkedStatus}
               loadingIndicator={loadingIndicator}
               scrollProfile={scrollProfile}
               sessionId={sessionId}

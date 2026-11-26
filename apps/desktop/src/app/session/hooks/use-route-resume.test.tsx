@@ -20,6 +20,7 @@ interface HarnessProps {
   currentView: string
   freshDraftReady: boolean
   gatewayState: string
+  locationKey?: string
   locationPathname: string
   resumeSession: (
     sessionId: string,
@@ -46,9 +47,17 @@ function RouteResumeHarness({
   resumeFailedSessionId = null,
   resumeExhaustedSessionId = null,
   sessionResumeRequest = null,
+  locationKey,
+  locationPathname,
   ...props
 }: HarnessProps) {
-  useRouteResume({ ...props, resumeExhaustedSessionId, resumeFailedSessionId, sessionResumeRequest })
+  useRouteResume({
+    ...props,
+    location: { key: locationKey, pathname: locationPathname },
+    resumeExhaustedSessionId,
+    resumeFailedSessionId,
+    sessionResumeRequest
+  })
 
   return null
 }
@@ -767,6 +776,26 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
 
     vi.advanceTimersByTime(10_000)
     expect(resumeSession).not.toHaveBeenCalled()
+  })
+
+  it('does not retry a scoped failure after a new navigation to the same session ID', () => {
+    vi.useFakeTimers()
+    const resumeSession = vi.fn(async () => undefined)
+    const props = strandedProps(resumeSession)
+
+    const request = {
+      authoritativeSnapshot: true,
+      ownerRoute: { connectionId: 'remote', profile: 'worker', targetProfile: 'server-worker' },
+      sequence: 1,
+      sessionId: 'session-1'
+    }
+
+    const { rerender } = render(<RouteResumeHarness {...props} locationKey="first" sessionResumeRequest={request} />)
+    expect(resumeSession).toHaveBeenCalledExactlyOnceWith('session-1', true, request.ownerRoute, { authoritativeSnapshot: true })
+    rerender(<RouteResumeHarness {...props} locationKey="first" resumeFailedSessionId="session-1" sessionResumeRequest={request} />)
+    rerender(<RouteResumeHarness {...props} locationKey="second" resumeFailedSessionId="session-1" sessionResumeRequest={request} />)
+    vi.advanceTimersByTime(8_000)
+    expect(resumeSession).toHaveBeenCalledTimes(1)
   })
 
   it('skips the scheduled retry if the session already recovered when the timer fires', () => {

@@ -1886,6 +1886,7 @@ Subcommands:
 | `archive` | Bulk-archive (soft-hide, no deletion) sessions matching the same filters as `prune`. Requires at least one filter. |
 | `stats` | Show session-store statistics. |
 | `rename <session-id> <title>` | Set or change a session title. |
+| `create-worker --title TITLE [--parent ID]` | Create an empty interactive chat under a parent in the project tree, inheriting its workspace and model. Uses `HERMES_SESSION_ID` by default inside a Hermes turn. Prints the new chat ID; does not send a message. Requires a gateway that supports `session.create_worker`. |
 | `optimize` | Reclaim disk space: merge FTS5 index segments + VACUUM. Non-destructive — no session data changes. |
 | `optimize-storage` | Migrate the full-text search index to the compact v23 external-content layout; on large databases this reclaims a large fraction of `state.db`. |
 | `repair` | Repair a malformed `state.db` schema (e.g. `table messages_fts already exists`) so hidden sessions reappear; a backup is made first. |

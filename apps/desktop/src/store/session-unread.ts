@@ -14,6 +14,7 @@ import {
   $selectedStoredSessionId,
   $sessions,
   $unreadFinishedSessionIds,
+  isSourceScopedSelection,
   sessionMatchesStoredId,
   sessionPinId
 } from './session'
@@ -512,13 +513,19 @@ export function forgetSessionUnread(
   }
 }
 
+function selectedSessionForUnread(): string | null {
+  const selected = $selectedStoredSessionId.get()
+
+  return isSourceScopedSelection(selected) ? null : selected
+}
+
 /** Seed/refresh watermarks from freshly loaded lists: the SELECTED session
  *  tracks its live count (it's on screen — nothing there is unread), and a
  *  session never seen before seeds at its current count instead of lighting
  *  up green on first sight. Known, unselected rows are left alone — the gap
  *  between their watermark and live count IS the unread signal. */
 function ingestRows(rows: readonly SessionInfo[]): void {
-  const selected = $selectedStoredSessionId.get()
+  const selected = selectedSessionForUnread()
   // Only the OWNING profile's row counts as on-screen: a same-id row in
   // another profile is a different session and keeps its unread gap.
   const selectedProfile = selected ? resolveProfile(selected) : null
@@ -610,7 +617,7 @@ function pruneSeenCounts(seen: SeenCounts, rows: readonly SessionInfo[]): SeenCo
  *  brand-new session's first turn isn't flushed to the list until persisted —
  *  are preserved, not dropped. */
 function recomputeUnread(): void {
-  const selected = $selectedStoredSessionId.get()
+  const selected = selectedSessionForUnread()
   const markers = $unreadFinishedMarkers.get()
   const seen = $sessionSeenCounts.get()
   const unread: string[] = []
@@ -732,5 +739,9 @@ if (!isSecondaryWindow() && !isBrowserWindow()) {
   // synchronously by setSelectedStoredSessionId — this is the persisted half).
   // Unary on purpose: nanostores hands a listener (value, oldValue), and the
   // old selection would otherwise arrive as the profile hint.
-  $selectedStoredSessionId.listen(id => ackStoredSessionId(id))
+  $selectedStoredSessionId.listen(id => {
+    if (!isSourceScopedSelection(id)) {
+      ackStoredSessionId(id)
+    }
+  })
 }

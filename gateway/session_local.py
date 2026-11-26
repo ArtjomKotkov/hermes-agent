@@ -250,7 +250,7 @@ def create_local_session(authority, actor, params, *, trusted_policy=None, trust
     return staged
 
 
-def commit_local_session(store, *, epoch, receipt, owner=None):
+def commit_local_session(store, *, epoch, receipt, owner=None, interactive_worker=False):
     """Reserve the row, route and immutable policy of a staged creation *receipt* together on *store*, before
     publication. A staged receipt's ``on_create`` (owner memory, never stored) reads before the write, is held
     before the row is visible, so no reader lazy-loads around it, and stays only when this write created the
@@ -265,7 +265,7 @@ def commit_local_session(store, *, epoch, receipt, owner=None):
         profile_id=receipt['profile_id'], principal_id=receipt['principal_id'], request_id=receipt['request_id'],
         session_id=receipt['session_id'], route=receipt['route'], entry=receipt['entry'], policy=receipt['policy'],
         created_source=created_surface(receipt['policy']['source']), legacy_session_id=receipt.get('legacy_session_id'),
-        lineage=tuple(receipt['lineage']) if 'lineage' in receipt else None)
+        lineage=tuple(receipt['lineage']) if 'lineage' in receipt else None, interactive_worker=interactive_worker)
     if on_create is not None:
         on_create.hold()
     try:
@@ -532,6 +532,7 @@ def local_session_info(authority, ref):
                       else _lazy_model(authority, policy)),
             'lazy': agent is None,
             'profile_id': authority.profile_id, 'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
+            'supports_orchestrator_links': True,
             # Main's TUI labels a named profile's composer (``alpha ❯``) from this field.
             'profile_name': served_profile_name(authority.profile_id),
             **({'cwd': policy.cwd} if policy else {}),

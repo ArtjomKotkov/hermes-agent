@@ -11,7 +11,8 @@ import uuid
 from gateway.config import Platform
 from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL, SessionActor, SessionRef, Submission
 from gateway.session_llm_oneshot import DeferredReply
-from gateway.session_persistence import authority_persistence
+from gateway.session_mailbox import linked_scope_problem, linked_session_root, read_inbox
+from gateway.session_persistence import authority_persistence, owner_rule
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 
@@ -247,7 +248,9 @@ class AuthorityConnection:
     def handlers(self):
         """Method → handler for every verb ``dispatch`` serves outside the group controls; each
         name is declared in ``tui_gateway/contracts`` (``METHODS`` or ``CANONICAL_METHODS``)."""
-        handlers = {'session.create': self.create, 'ping': self.ping, 'runtime.describe': self.describe,
+        handlers = {'session.create': self.create, 'session.create_worker': self.create_worker,
+                    'session.mailbox.inbox': lambda ref, params: read_inbox(self, ref, params),
+                    'ping': self.ping, 'runtime.describe': self.describe,
                     'commands.catalog': self.command_catalog, 'complete.slash': self.slash_completions,
                     'plugins.list': self.plugins_list, 'command.observe': self.command_observe,
                     'slash.exec': self.slash_exec, 'command.dispatch': self.command_dispatch,
@@ -333,6 +336,14 @@ class AuthorityConnection:
             # Every handler indexes params as a mapping; refuse the frame before ``.get``.
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
+        linked_session_method = method in ('session.create_worker', 'session.mailbox.inbox')
+        sid = params.get('session_id', '')
+        profile = params.get('profile')
+        if linked_session_method:
+            if invalid := linked_scope_problem(sid, profile):
+                exc = AuthorityRefusal('invalid_params', field=invalid)
+                return {'jsonrpc': '2.0', 'id': rid, 'error': {
+                    'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
         from gateway.drain_control import ws_method_refused_while_draining
         if self._operator is True and ws_method_refused_while_draining(getattr(self.authority, 'runner', None), method):
             # An interactive socket reaches a draining owner only in a restart's after-turn wait:
@@ -341,7 +352,6 @@ class AuthorityConnection:
             _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
-        profile = params.get('profile')
         if isinstance(profile, str) and profile:
             try:
                 routed = self._sibling_for(profile)
@@ -360,7 +370,7 @@ class AuthorityConnection:
             touch(self, method, params)  # the user's own input, even when the request is then refused
         except Exception:  # health: allow BLE001 -- observing input never fails the request
             logger.debug('presence touch failed for %s', method, exc_info=True)
-        ref = SessionRef(self.actor.profile_id, params.get('session_id', ''))
+
         from tui_gateway.contracts.registry import (
             CANONICAL_METHODS, METHODS, canonical_param_problems, check_params_accepted, check_result,
             unknown_method_message,
@@ -374,15 +384,17 @@ class AuthorityConnection:
         original_params = dict(params)
         contract = contract or METHODS.get(method)
         authority = self.authority
-        if (isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
-                and ref.profile_id == getattr(authority, 'profile_id', None)
-                and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):
-            # A first read of a session recovery never restored: its compression catch-up (#140060)
-            # commits in a worker here, so the handler's synchronous restore only reads.
-            from gateway.session_local_adoption import adopt_before_restore
-            await adopt_before_restore(authority, ref.session_id)
-        handlers = self.handlers()
         try:
+            if linked_session_method:
+                sid = await linked_session_root(authority, self.actor, method, sid)
+            ref = SessionRef(self.actor.profile_id, sid)
+            if (isinstance(sid, str) and sid and not getattr(authority, 'retiring', False)
+                    and ref.profile_id == getattr(authority, 'profile_id', None)
+                    and sid not in getattr(authority, 'sessions', {sid: None})):
+                # Catch up compression off-loop before the handler's synchronous restore (#140060).
+                from gateway.session_local_adoption import adopt_before_restore
+                await adopt_before_restore(authority, sid)
+            handlers = self.handlers()
             from gateway.session_group_controls import GROUP_METHODS, dispatch_group_control
             # Every handler reads config/jobs/policy for the OWNING profile: enter its home so
             # ``_load_gateway_config`` / ``build_policy(get_hermes_home())`` never snapshot the
@@ -516,6 +528,15 @@ class AuthorityConnection:
         return await readiness(self.authority, self.actor, params, runtime=True)
 
     async def create(self, ref, params):
+        return await self._create_with_title(params)
+
+    async def create_worker(self, ref, params):
+        from gateway.session_interactive_worker import worker_launch_params
+        parent = await self.info(ref, {'session_id': ref.session_id})
+        launch = await asyncio.to_thread(worker_launch_params, ref.session_id, parent, params)
+        return await self._create_with_title(launch, worker=True)
+
+    async def _create_with_title(self, params, *, worker=False):
         from gateway.session_local_title import validate_title
         title = validate_title(params.pop('title')) if 'title' in params else None
         if title is None:
@@ -526,9 +547,9 @@ class AuthorityConnection:
         if lock is None:
             lock = self.authority._titled_create_lock = asyncio.Lock()
         async with lock:
-            return await self._create(params, title)
+            return await self._create(params, title, worker=worker)
 
-    async def _create(self, params, title):
+    async def _create(self, params, title, *, worker=False):
         from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
         from gateway.session_local_recovery import restore_local_session
         from gateway.session_local_title import resolve_titled_session, title_new_session
@@ -541,7 +562,18 @@ class AuthorityConnection:
         if type(hidden) is not bool:
             raise AuthorityRefusal('invalid_params', field='hidden', detail='must be a boolean')
         ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
-        if (not ref and title == 'Bot Chat'
+        if worker:
+            from persistence.authority.bindings import local_session_id
+            expected = local_session_id(self.actor.profile_id, self.actor.subject, params['request_id'])
+            if ref and ref.session_id != expected:
+                raise AuthorityRefusal('worker_title_conflict', field='title')
+            row = store.sessions.get(expected)
+            if row and (row.archived or (row.title and row.title != title)
+                        or store.mailbox.worker_parent(expected) != params['orchestrator_session_id']):
+                raise AuthorityRefusal('worker_request_conflict', field='request_id')
+            # A matching ID is not enough: stage again to verify the frozen creation request.
+            ref = None
+        if (not ref and not worker and title == 'Bot Chat'
                 and not any(params.get(name) is True for name in BYPASS_FIELDS)
                 and staged_creation_follows(self.authority, self.actor, params.get('request_id'))):
             # ``chat -c "Bot Chat" --create-if-missing`` and any other titled create. A safe-mode
@@ -568,7 +600,9 @@ class AuthorityConnection:
                 # every session behind one new chat (N50).
                 receipt = ref
                 await tracked_write(self.authority, partial(
-                    commit_local_session, store, epoch=self.authority.epoch, receipt=receipt))
+                    commit_local_session, store, epoch=self.authority.epoch, receipt=receipt,
+                    owner=owner_rule() if 'orchestrator_session_id' in params else None,
+                    interactive_worker=worker))
                 ref = restore_local_session(self.authority, receipt['session_id'])
             # `--accept-hooks`: record this launch's consent; ``resume`` below registers the hooks.
             if params.get('accept_hooks') is True:

@@ -30,6 +30,29 @@ describe('forkParentId', () => {
 })
 
 describe('flattenSessionsWithBranches', () => {
+  it('places an empty linked worker under the compressed parent in the same source', () => {
+    const tip = session('parent-tip', {
+      _lineage_root_id: 'parent', connection_id: 'gateway-a', last_active: 30, profile: 'work'
+    })
+
+    const worker = session('worker', {
+      _orchestrator_from: 'parent', connection_id: 'gateway-a', last_active: 10, message_count: 0, profile: 'work'
+    })
+
+    const foreign = session('parent', { connection_id: 'gateway-b', last_active: 20, profile: 'work' })
+    const otherProfile = session('parent', { connection_id: 'gateway-a', last_active: 15, profile: 'default' })
+
+    expect(flattenSessionsWithBranches([worker, tip, foreign, otherProfile])).toEqual([
+      { session: tip },
+      { branchStem: '└─ ', session: worker },
+      { session: foreign },
+      { session: otherProfile }
+    ])
+    expect(flattenSessionsWithBranches([worker, foreign, otherProfile])).not.toContainEqual({
+      branchStem: '└─ ', session: worker
+    })
+  })
+
   it('nests branch rows under their parent with tree stems', () => {
     const parent = session('parent', { last_active: 20 })
     const branchA = fork('branch-a', 'parent', { last_active: 15 })

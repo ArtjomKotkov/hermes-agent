@@ -54,6 +54,12 @@ def _add_browse(sessions_subparsers) -> None:
     _flag(browse, "--all", help=_ALL_HELP)
 
 
+def _add_create_worker(sessions_subparsers) -> None:
+    worker = sessions_subparsers.add_parser("create-worker", help="Create an empty chat under a parent session")
+    worker.add_argument("--parent", help="Parent session ID (defaults to HERMES_SESSION_ID in a Hermes turn)")
+    worker.add_argument("--title", required=True, help="Title of the worker chat")
+
+
 def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
     """Attach the ``sessions`` subcommand to ``subparsers``."""
     sessions_parser = subparsers.add_parser(
@@ -61,6 +67,7 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
         description="View and manage the SQLite session store; with no subcommand, pick a recent "
             "conversation to resume (prints the list when not on a terminal)")
     sessions_subparsers = sessions_parser.add_subparsers(dest="sessions_action")
+    _add_create_worker(sessions_subparsers)
 
     sessions_list = sessions_subparsers.add_parser("list", help="List recent sessions")
     sessions_list.add_argument("--source", help="Filter by source (cli, telegram, discord, etc.)")

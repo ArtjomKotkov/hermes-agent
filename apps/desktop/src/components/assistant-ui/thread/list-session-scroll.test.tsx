@@ -1,5 +1,5 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, render, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneLifecycleContext, PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
@@ -89,6 +89,7 @@ function sessionMessages(key: string, turns = 1): ThreadMessage[] {
 }
 
 interface ScrollHarnessProps {
+  linkedEntries?: { key: string; sentAt: number; card: React.ReactNode }[]
   isRunning?: boolean
   messages: ThreadMessage[]
   sessionKey: string | null
@@ -99,6 +100,7 @@ interface ScrollHarnessProps {
 }
 
 function ScrollHarness({
+  linkedEntries,
   isRunning = false,
   messages,
   sessionKey,
@@ -118,6 +120,7 @@ function ScrollHarness({
       <TranscriptWindowProvider value={window ?? { olderAvailable: false, expandWindow: () => {} }}>
         <Thread
           clampToComposer={clampToComposer}
+          linkedEntries={linkedEntries}
           scrollProfile={scrollProfile}
           sessionId={sessionId}
           sessionKey={sessionKey}
@@ -126,6 +129,46 @@ function ScrollHarness({
     </AssistantRuntimeProvider>
   )
 }
+
+it('places a linked chat card between the prompt and a later answer in the same turn', async () => {
+  const messages = sessionMessages('mail')
+  messages[1] = { ...messages[1]!, createdAt: new Date(createdAt.getTime() + 2_000) }
+
+  const { container } = render(<ScrollHarness
+    linkedEntries={[{ key: 'mail', sentAt: createdAt.getTime() + 1_000, card: <article>Linked card</article> }]}
+    messages={messages}
+    sessionKey="linked-mail"
+  />)
+
+  const card = await screen.findByText('Linked card')
+  const question = screen.getByText('message 0 in mail')
+  const answer = screen.getByText('response 0 in mail')
+  expect(viewportEl(container).contains(card)).toBe(true)
+  expect(question.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(card.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+})
+
+it('puts mail before the final answer when earlier activity shares its rendered row', async () => {
+  const messages = sessionMessages('folded')
+  const answer = messages[1] as Extract<ThreadMessage, { role: 'assistant' }>
+  const start = createdAt.getTime()
+
+  const content = [
+    { type: 'reasoning' as const, text: 'Earlier reasoning', timestamp: (start + 1_000) / 1000 },
+    { type: 'text' as const, text: 'The final answer.', timestamp: (start + 3_000) / 1000 }
+  ]
+
+  messages[1] = { ...answer, content, createdAt: new Date(start + 1_000) }
+
+  render(<ScrollHarness
+    linkedEntries={[{ key: 'folded-mail', sentAt: start + 2_000, card: <article>Mail during work</article> }]}
+    messages={messages}
+    sessionKey="folded-mail"
+  />)
+  const card = await screen.findByText('Mail during work')
+  expect(card.compareDocumentPosition(screen.getByText('The final answer.')) & Node.DOCUMENT_POSITION_FOLLOWING)
+    .toBeTruthy()
+})
 
 describe('list session-scroll restore', () => {
   it('marks the chat surface data-session-switching while a switched transcript settles, then clears it', async () => {

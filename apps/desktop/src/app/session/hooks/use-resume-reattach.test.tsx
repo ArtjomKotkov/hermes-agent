@@ -1,4 +1,4 @@
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -29,6 +29,37 @@ describe('a failed resume that still painted the history', () => {
     setResumeExhaustedSessionId(null)
   })
 
+  it('does not reattach a scoped fallback on a later navigation with the same ID', () => {
+    vi.useFakeTimers()
+    const resumeSession = vi.fn(async () => undefined)
+    const ownerRoute = { connectionId: 'remote', profile: 'worker' }
+
+    const props: Props = {
+      activeSessionId: null,
+      activeSessionIdRef: { current: null },
+      creatingSessionRef: { current: false },
+      currentView: 'chat',
+      freshDraftReady: false,
+      gatewayState: 'open',
+      location: { key: 'first', pathname: '/session-1' },
+      resumeSession,
+      resumeFailedSessionId: null,
+      resumeExhaustedSessionId: null,
+      sessionResumeRequest: { authoritativeSnapshot: true, ownerRoute, sequence: 1, sessionId: 'session-1' },
+      routedSessionId: 'session-1',
+      runtimeIdByStoredSessionIdRef: { current: new Map() },
+      selectedStoredSessionId: 'session-1',
+      selectedStoredSessionIdRef: { current: 'session-1' },
+      startFreshSessionDraft: vi.fn()
+    }
+
+    const { rerender } = render(<Harness {...props} />)
+    act(() => setResumeReattachSessionId('session-1'))
+    rerender(<Harness {...props} location={{ ...props.location, key: 'second' }} />)
+    vi.advanceTimersByTime(1_000)
+    expect(resumeSession).toHaveBeenCalledExactlyOnceWith('session-1', true, ownerRoute, { authoritativeSnapshot: true })
+  })
+
   it('skips a timer that fires after the selection moved or a runtime bound, and stays bounded', () => {
     vi.useFakeTimers()
     const resumeSession = vi.fn(async () => undefined)
@@ -42,7 +73,7 @@ describe('a failed resume that still painted the history', () => {
       currentView: 'chat',
       freshDraftReady: false,
       gatewayState: 'open',
-      locationPathname: '/session-1',
+      location: { pathname: '/session-1' },
       resumeSession,
       resumeFailedSessionId: null,
       resumeExhaustedSessionId: null,

@@ -806,14 +806,14 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     [activeSessionIdRef, updateSessionState]
   )
 
-  useRouteResume({
+  const resumeRoutedSession = useRouteResume({
     activeSessionId,
     activeSessionIdRef,
     creatingSessionRef,
     currentView,
     freshDraftReady,
     gatewayState,
-    locationPathname: location.pathname,
+    location,
     resumeSession,
     resumeFailedSessionId,
     resumeExhaustedSessionId,
@@ -1133,7 +1133,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     // otherwise load it into main. Same owner-aware door every other session
     // link uses (openStoredSession).
     onResumeSession: openStoredSession,
-    onRetryResume: sessionId => void resumeSession(sessionId, true),
+    onRetryResume: sessionId => void resumeRoutedSession(sessionId, true),
     onSteer: steerPrompt,
     onSteerHidden: injectHiddenPrompt,
     onSubmit: submitText,
