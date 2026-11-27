@@ -41,19 +41,19 @@ def _grouped(tools):
     return grouped
 
 
-def _policy_tools(policy, config):
+def _policy_tools(policy, config, enabled):
     """The tool list the session's next agent build loads (``agent/agent_init.py`` tool snapshot):
     the policy's toolsets minus the configured, platform-gated and one-shot disabled ones."""
     import model_tools
     from agent.skill_utils import parse_config_string_list
     from toolsets import session_disabled_toolsets, session_platform_tool_drops
-    enabled = list(policy.current_toolsets(config))
+
     disabled = session_disabled_toolsets(
         parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets")) or None, policy.platform,
         oneshot=policy.source == "oneshot")
     tools = model_tools.get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=True)
     drops = set(session_platform_tool_drops(policy.platform))
-    return enabled, [tool for tool in tools or [] if tool["function"]["name"] not in drops]
+    return [tool for tool in tools or [] if tool["function"]["name"] not in drops]
 
 
 def _project(cwd):
@@ -131,7 +131,29 @@ def _session_provider(view, config=None):
                                      getattr(view, "base_url", None), getattr(view, "model", None), config=config)
 
 
-def session_inventory(authority, policy, agent, cwd):
+def _session_tools(info, authority, policy, config, agent, session_id, can_submit):
+    from gateway.session_policy import linked_mailbox_toolsets
+
+    cached = list(getattr(agent, 'enabled_toolsets', None) or []) if agent is not None else None
+    enabled = cached or []
+    if agent is not None:
+        info['tools'] = _grouped(getattr(agent, 'tools', None))
+    if policy is None:
+        return enabled
+    try:
+        enabled = linked_mailbox_toolsets(authority, policy, config, session_id, can_submit=can_submit, cached=cached)
+        if cached is None:
+            info['tools'] = _grouped(_policy_tools(policy, config, enabled))
+        elif 'session_mailbox' not in enabled:
+            info['tools'].pop('session_mailbox', None)
+        elif 'session_mailbox' not in cached:
+            info['tools'].update(_grouped(_policy_tools(policy, config, ['session_mailbox'])))
+    except Exception:  # health: allow BLE001 -- main's suppress: tool probing must not fail the banner
+        logger.warning('session inventory: tool snapshot failed', exc_info=True)
+    return enabled
+
+
+def session_inventory(authority, policy, agent, cwd, *, session_id=None, can_submit=True):
     """Main's banner/status fields for one session. Each section degrades to main's empty value on
     its own, so one failing builder never blanks the others (main wrapped each in ``suppress``)."""
     from gateway.session_authorities import owner_scope
@@ -144,21 +166,14 @@ def session_inventory(authority, policy, agent, cwd):
         if agent is not None:
             from agent.voice_turn_route import session_runtime_view
             info["provider"] = _session_provider(session_runtime_view(agent), config if policy is not None else None)
-            info["tools"] = _grouped(getattr(agent, "tools", None))
+
             info["system_prompt"] = getattr(agent, "_cached_system_prompt", "") or ""
             compressor = getattr(agent, "context_compressor", None)
             if compressor is not None and getattr(compressor, "context_length", None):
                 info["context_length"] = compressor.context_length
-            enabled = list(getattr(agent, "enabled_toolsets", None) or [])
         else:
             info["provider"] = str((config.get("model") or {}).get("provider") or "")
-            enabled = []
-            if policy is not None:
-                try:
-                    enabled, tools = _policy_tools(policy, config)
-                    info["tools"] = _grouped(tools)
-                except Exception:  # health: allow BLE001 -- main's suppress: the banner shows no tools, not an error
-                    logger.warning("session inventory: tool snapshot failed", exc_info=True)
+        enabled = _session_tools(info, authority, policy, config, agent, session_id, can_submit)
         info["enabled_toolsets"] = sorted(enabled)
         with contextlib.suppress(Exception):
             # The classic CLI banner colours lazy (yellow) / disabled (red) tools from this.
@@ -189,17 +204,16 @@ def session_inventory(authority, policy, agent, cwd):
     return info
 
 
-async def snapshot_info(authority, ref):
+async def snapshot_info(authority, ref, *, can_submit=True):
     """``local_session_info`` plus main's inventory, the builders run off the owner loop."""
     from gateway.session_local import local_session_info
     from gateway.session_policy import policy_for_source
     info = local_session_info(authority, ref)
     policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
     agent = authority.agent(ref)
-    inventory = await asyncio.to_thread(session_inventory, authority, policy, agent, info.get("cwd"))
-    if info.get('tool_count') is None:
-        # A lazy session: the tools its first turn loads (the banner's own count).
-        info['tool_count'] = sum(len(names) for names in (inventory.get('tools') or {}).values())
+    inventory = await asyncio.to_thread(session_inventory, authority, policy, agent, info.get("cwd"),
+                                        session_id=ref.session_id, can_submit=can_submit)
+    info['tool_count'] = sum(len(names) for names in inventory['tools'].values())
     from gateway.session_usage import snapshot_usage
     if (usage := await asyncio.to_thread(snapshot_usage, authority, ref, agent)) is not None:
         info['usage'] = usage

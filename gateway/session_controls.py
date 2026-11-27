@@ -641,7 +641,7 @@ class AuthorityConnection:
         if set(params) != {'session_id'}:
             raise AuthorityRefusal('invalid_params')
         await self.authority.resolve(self.actor, ref)
-        return await snapshot_info(self.authority, ref)
+        return await snapshot_info(self.authority, ref, can_submit='session:submit' in self.actor.capabilities)
 
     async def list_sessions(self, ref, params):
         if 'session:read' not in self.actor.capabilities:
@@ -790,7 +790,8 @@ class AuthorityConnection:
                 await asyncio.to_thread(refresh_profile_hooks, policy)
                 if opening is not None:
                     opening.fire(policy, live.route)
-                info = await snapshot_info(self.authority, snapshot.handle.ref)
+                info = await snapshot_info(self.authority, snapshot.handle.ref,
+                                           can_submit='session:submit' in self.actor.capabilities)
         finally:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()

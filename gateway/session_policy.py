@@ -1195,13 +1195,39 @@ def _valid_client_env(value, kind: type = str):
         kind is str or all(isinstance(item, str) for item in v)) for k, v in env.items())
 
 
+def linked_mailbox_toolsets(authority, policy, config, session_id, *, can_submit=True, cached=None):
+    """Overlay the link-dependent tool on the base selection, without pinning it in the receipt.
+
+    Catalogs can keep the cached agent's other tools: only mailbox eligibility changes when a
+    worker is attached or archived, even if neither chat has rebuilt its agent yet.
+    """
+    from agent.skill_utils import parse_config_string_list
+    from gateway.session_persistence import authority_persistence
+
+    base = policy.current_toolsets(config)
+    enabled = list(base if cached is None else cached)
+    mailbox = 'session_mailbox'
+    available = mailbox in base or (
+        can_submit and authority is not None and session_id is not None
+        and policy.source in {'cli', 'tui', 'gui', 'acp'} and not policy.ignore_user_config
+        and 'toolsets' not in json.loads(policy.request_json)
+        and mailbox not in parse_config_string_list((config.get('agent') or {}).get('disabled_toolsets'))
+        and authority_persistence(authority).mailbox.has_active_link(session_id))
+    if available and mailbox not in enabled:
+        enabled.append(mailbox)
+    elif not available and mailbox in enabled:
+        enabled.remove(mailbox)
+    return enabled
+
+
 def policy_turn_toolsets(authority, policy, config, session_id):
     """A local turn's toolsets: the policy's current set, plus ``onboarding`` for an onboarding chat
     (``agent.onboarding_session.onboarding_chat_toolsets``)."""
     from agent.onboarding_session import onboarding_chat_toolsets
     from gateway.session_persistence import authority_persistence
     store = authority_persistence(authority) if authority is not None else None
-    return onboarding_chat_toolsets(list(policy.current_toolsets(config)), store, session_id, persistence=store)
+    enabled = linked_mailbox_toolsets(authority, policy, config, session_id)
+    return onboarding_chat_toolsets(enabled, store, session_id, persistence=store)
 
 
 def local_desktop_turn(runner, source, scope):

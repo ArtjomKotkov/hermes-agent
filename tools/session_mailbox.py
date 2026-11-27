@@ -1,4 +1,4 @@
-"""Opt-in agent tool for the linked-session mailbox."""
+"""Session-scoped agent tool for the linked-session mailbox."""
 
 from dataclasses import asdict
 import json
@@ -33,7 +33,7 @@ registry.register(
     name='session_mailbox',
     toolset='session_mailbox',
     handler=handle,
-    check_fn=lambda: True,  # Opt-in toolset; no external service or credential required.
+    check_fn=lambda: True,  # Admission is session-scoped; no external service or credential required.
     description='Send or read passive mail between a Main chat and its linked worker.',
     schema={
         'name': 'session_mailbox',

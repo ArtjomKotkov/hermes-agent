@@ -72,7 +72,7 @@ async def show_tools(connection, ref, params):
         raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:read')
     from gateway.session_authorities import owner_scope
-    from gateway.session_policy import policy_for_source
+    from gateway.session_policy import linked_mailbox_toolsets, policy_for_source
     policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
     agent = authority.agent(ref)
 
@@ -81,15 +81,19 @@ async def show_tools(connection, ref, params):
         from agent.skill_utils import parse_config_string_list
         from toolsets import session_disabled_toolsets
         with owner_scope(authority):
+            config = policy.config(authority, secrets=False) if policy is not None else {}
             if agent is not None:
                 enabled, disabled = getattr(agent, 'enabled_toolsets', None), getattr(agent, 'disabled_toolsets', None)
             else:
-                config = policy.config(authority, secrets=False) if policy is not None else {}
-                enabled = list(policy.current_toolsets(config)) if policy is not None else None
+                enabled = None
                 disabled = session_disabled_toolsets(parse_config_string_list(
                     (config.get('agent') or {}).get('disabled_toolsets')) or None,
                     policy.platform if policy is not None else 'cli',
                     oneshot=policy is not None and policy.source == 'oneshot')
+            if policy is not None:
+                enabled = linked_mailbox_toolsets(authority, policy, config, ref.session_id,
+                                                  can_submit='session:submit' in connection.actor.capabilities,
+                                                  cached=enabled)
             tools = model_tools.get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled,
                                                      quiet_mode=True, skip_tool_search_assembly=True)
             sections = {}

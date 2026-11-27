@@ -96,6 +96,21 @@ class SQLiteMailboxRepository:
         with refused(holder, worker_id), holder._read_ctx() as conn:
             return worker_parent_on(conn, worker_id)
 
+    def has_active_link(self, session_id: str) -> bool:
+        """Discover either end of a durable link, not display-only orchestrator attribution."""
+        holder = self._store.holder()
+        with refused(holder, session_id), _snapshot(holder) as conn:
+            source = _participant(holder, conn, session_id)
+            if source is None or source['archived']:
+                return False
+            root = source['id']
+            peers = conn.execute('''SELECT s.id FROM sessions s JOIN (
+                SELECT parent AS id FROM interactive_worker_links WHERE worker=?
+                UNION ALL SELECT worker FROM interactive_worker_links WHERE parent=?
+            ) peer ON peer.id=s.id WHERE s.archived=0''', (root, root))
+            return bool(local_mail_principal(conn, root) and
+                        any(local_mail_principal(conn, peer[0]) for peer in peers))
+
     def send(self, sender: str, recipient: str, request_id: str, text: str, *,
              kind: str | None = None, reply_to: str | None = None) -> SessionMail:
         """Authorization, archive, retry and the insert all see the same write snapshot."""

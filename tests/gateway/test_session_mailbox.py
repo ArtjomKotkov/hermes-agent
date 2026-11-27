@@ -222,6 +222,44 @@ async def test_owned_display_link_is_not_a_worker_grant(linked):
 
 
 @pytest.mark.asyncio
+async def test_linked_mailbox_catalog_respects_viewer_authority(linked):
+    from gateway.session_controls import AuthorityConnection
+    from tests.gateway.test_session_presence import _peer
+
+    owner = linked.client.connection
+    for overrides, allowed in (({'capabilities': ['session:read']}, True), ({'user_id': 'uid:2'}, False)):
+        identity = {**owner._identity, **overrides}
+        peer = AuthorityConnection(owner.authority, _peer(identity), identity, operator=allowed)
+        try:
+            catalog = await peer.dispatch({'id': 1, 'method': 'tools.show', 'params': {'session_id': linked.main}})
+            if allowed:
+                assert catalog and 'result' in catalog, catalog
+                assert all(tool['name'] != 'session_mailbox' for section in catalog['result']['sections']
+                           for tool in section['tools'])
+                info = await peer.dispatch({'id': 2, 'method': 'session.resume', 'params': {'session_id': linked.main}})
+                assert info and 'session_mailbox' not in info['result']['info']['tools'], info
+            else:
+                assert catalog and catalog['error']['data']['reason'] == 'permission_denied', catalog
+        finally:
+            await peer.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('toolsets, visible', [([], False), (['session_mailbox'], True)])
+async def test_explicit_toolset_pick_still_controls_linked_parent(linked, toolsets, visible):
+    created = await linked.client.call('session.create', source='gui', request_id='picked-main',
+                                       model='m', provider='custom', base_url='https://model.invalid/v1',
+                                       cwd=str(linked.home), toolsets=toolsets)
+    assert created and 'result' in created, created
+    main = created['result']['session_id']
+    worker = await linked.client.call('session.create_worker', session_id=main, title='Picked worker',
+                                      request_id='picked-worker')
+    assert worker and 'result' in worker, worker
+    info = await linked.client.call('session.resume', session_id=main)
+    assert info and ('session_mailbox' in info['result']['info']['tools']) == visible, info
+
+
+@pytest.mark.asyncio
 async def test_visible_parent_must_belong_to_the_creating_principal(linked):
     from gateway.session_controls import AuthorityConnection
     from tests.gateway.test_session_presence import _peer
@@ -378,6 +416,9 @@ async def test_gateway_links_worker_at_parent_compression_tip(tmp_path, monkeypa
         retry = await client.call('session.create_worker', session_id=main, title='Tip Worker',
                                   request_id='worker-at-tip')
         assert retry and retry['result']['session_id'] == worker
+        assert box.has_active_link(main) and box.has_active_link(worker)
+        store.sessions.set_archived(tip, True)
+        assert not box.has_active_link(main) and not box.has_active_link(worker)
     finally:
         await client.connection.close()
         await conn.connection.close()
