@@ -17,7 +17,7 @@ CREATE_FIELDS = frozenset({'request_id', 'source', 'cwd', 'model', 'toolsets',
                            'yolo', 'safe_mode', 'ignore_user_config',
                            'skills', 'checkpoints', 'accept_hooks', 'pass_session_id', 'follow_profile_config',
                            'service_tier', 'cwd_explicit', 'run_budget', 'verbose', 'row_cwd', 'client_env',
-                           'orchestrator_session_id',
+                           'orchestrator_session_id', 'openrouter_alias',
                            'client'})
 # Sections a ``follow_profile_config`` session re-reads from the owning profile's CURRENT config each
 # turn (main's Bot Chat row), credentials included: a frozen key never crosses a profile route change.
@@ -482,6 +482,13 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         # supersedes it. Without it the first turn's followed route replaces the pick.
         config.setdefault('model', {})['selection_profile'] = list(profile_target(config))
     _apply_launch_overrides(params, config)
+    if 'openrouter_alias' in params:
+        if (params['openrouter_alias'] is not True or not model or params.get('provider') != 'custom'
+                or not params.get('base_url')):
+            _refuse('openrouter_alias', 'requires true and an explicit model, custom provider and endpoint')
+        # Admission metadata only. It must never select a model, endpoint or credential.
+        from gateway.session_local_route import DECLARED_LAUNCH_ROUTE
+        config[DECLARED_LAUNCH_ROUTE] = [model, 'custom', params['base_url'], 'openrouter']
     # The posture is opt-in (``session.create`` only) and needs a folder the client named: the daemon's own
     # directory (the fallback above) is no workspace, and ``tool`` is a third-party integration. An explicit
     # pick wins anyway; skipping it here also spares the probe.

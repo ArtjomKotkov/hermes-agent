@@ -1,5 +1,7 @@
+import type { NamedAgentIdentity } from '@hermes/shared'
+
 import { firstStringField, normalize } from '@/lib/text'
-import type { SubagentProgress, SubagentStatus } from '@/store/subagents'
+import { readNamedAgentIdentity, type SubagentProgress, type SubagentStatus } from '@/store/subagents'
 
 import { numberValue, parseMaybeObject } from './fallback-model'
 
@@ -19,6 +21,7 @@ export interface DelegateRow {
    *  against the subagent store, which stamps the same id on every native child. */
   delegationId?: string
   model?: string
+  agentDefinition?: NamedAgentIdentity
   /** The child's own session id, when it reported one — opens its window. */
   sessionId?: string
   status: DelegateRowStatus
@@ -90,11 +93,23 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
   // Both the settled combined result and the background dispatch handle name
   // the delegation; native children carry the same id, so it is the one join
   // key that survives a repeated goal string (#136532).
-  const delegationId = field(parseMaybeObject(result), 'delegation_id') || undefined
+  const payload = parseMaybeObject(result)
+  const delegationId = field(payload, 'delegation_id') || undefined
+  const launches = new Map<number, Record<string, unknown>>()
+
+  if (Array.isArray(payload.named_launches)) {
+    for (const row of payload.named_launches) {
+      const launch = parseMaybeObject(row)
+
+      if (typeof launch.task_index === 'number') {launches.set(launch.task_index, launch)}
+    }
+  }
 
   return titles.map((goal, index) => {
     const entry = finished[index]
     const summary = entry ? field(entry, 'summary') : ''
+    const details = entry ?? launches.get(index)
+    const definition = readNamedAgentIdentity(details?.agent_definition)
 
     return {
       activity: summary ? [summary] : [],
@@ -102,7 +117,8 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
       durationSeconds: entry ? (numberValue(entry.duration_seconds) ?? undefined) : undefined,
       goal,
       id: `${toolCallId}:${index}`,
-      model: entry ? field(entry, 'model') || undefined : undefined,
+      model: details ? field(details, 'model') || undefined : undefined,
+      ...(definition ? { agentDefinition: definition } : {}),
       status: entry ? settledRowStatus(field(entry, 'status')) : idle
     }
   })
@@ -115,6 +131,7 @@ function fromSubagent(live: SubagentProgress, fallbackId: string, fallbackGoal: 
     goal: live.goal || fallbackGoal,
     id: live.id || fallbackId,
     model: live.model,
+    ...(live.agentDefinition ? { agentDefinition: live.agentDefinition } : {}),
     sessionId: live.sessionId,
     status: live.status
   }
@@ -195,7 +212,15 @@ export function mergeDelegateRows(
     const matched =
       byGoal[index] ?? (sameShape ? claim(c => ours(row, c) && c.taskIndex === index) : undefined)
 
-    return matched ? fromSubagent(matched, row.id, row.goal) : row
+    if (!matched) {return row}
+
+    const liveRow = fromSubagent(matched, row.id, row.goal)
+
+    return {
+      ...liveRow,
+      model: liveRow.model ?? row.model,
+      ...(row.agentDefinition && !liveRow.agentDefinition ? { agentDefinition: row.agentDefinition } : {})
+    }
   })
 }
 

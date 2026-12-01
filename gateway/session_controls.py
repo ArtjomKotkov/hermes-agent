@@ -528,6 +528,9 @@ class AuthorityConnection:
         return await readiness(self.authority, self.actor, params, runtime=True)
 
     async def create(self, ref, params):
+        # The optional wire declaration uses null and omission for the same request.
+        if params.get('openrouter_alias') is None:
+            params.pop('openrouter_alias', None)
         return await self._create_with_title(params)
 
     async def create_worker(self, ref, params):

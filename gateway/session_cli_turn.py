@@ -149,6 +149,9 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
     else:
         # A different provider, or an alias that names its own endpoint and key (``model_aliases``), does
         # not keep this session's pool, endpoint, or key: the route ``switch_model`` resolved runs whole.
+        # A concrete replacement is authoritative even when it is ordinary Custom:
+        # do not reconstruct an unrelated global alias sharing its model and URL at agent init.
+        runtime['delegate_declared_provider'] = result.declared_provider or result.target_provider
         runtime.update(credential_pool=None, command=None, args=[],
                        api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode or None,
                        request_overrides=dict(result.request_overrides or {}),

@@ -15,7 +15,7 @@ from persistence.core.errors import AuthorityRefusal
 
 _SUBAGENT_FIELDS = (
     'subagent_id', 'parent_id', 'depth', 'goal', 'delegation_id', 'model',
-    'started_at', 'status', 'tool_count', 'last_tool', 'accepting_steer',
+    'started_at', 'status', 'tool_count', 'last_tool', 'accepting_steer', 'agent_definition',
 )
 _TAIL_BYTES = 16384
 _PROCESS_TAIL_CHARS = 32768  # main's dock tail view (cli_process_dock.process_tail)
@@ -26,6 +26,8 @@ def handlers(connection):
         'session.control.read': 'control', 'process.list': 'processes',
         'subagent.list': 'subagents', 'subagent.tail': 'tail',
     }.items()}, 'approval.pending': partial(approvals, connection),
+        'subagent.definitions.list': partial(named_agent_definitions, connection, show=False),
+        'subagent.definitions.show': partial(named_agent_definitions, connection, show=True),
         'approval.received': partial(approvals, connection, ack=True),
         'process.stop': partial(stop_processes, connection),
         'process.kill': partial(kill_process, connection), 'reload.mcp': partial(reload_mcp, connection),
@@ -59,6 +61,37 @@ async def subagent_control(connection, ref, params, *, steer):
         queued = bool(child is not None and record and record.get('agent') is child and record.get('accepting_steer')
                       and child.steer(params['text']))
     return {'status': 'queued' if queued else 'rejected', 'subagent_id': sub, 'text': params['text']}
+
+
+async def named_agent_definitions(connection, ref, params, *, show):
+    fields = {'session_id', 'profile'} | ({'name'} if show else set())
+    if set(params) - fields or not ref.session_id:
+        raise AuthorityRefusal('invalid_params')
+    authorize(connection, ref, params, 'session:read')
+    authority = connection.authority
+    live = authority.sessions.get(ref.session_id)
+    if live is None:
+        raise AuthorityRefusal('not_found')
+
+    from agent.named_agents import AgentDefinitionError, agent_catalog, resolve_agent
+    from gateway.session_authorities import owner_scope
+    from gateway.session_commands import _session_workspace
+    from tools.terminal_scope import terminal_env
+
+    def build():
+        with owner_scope(authority), _session_workspace(authority.runner, live.source):
+            local = terminal_env('TERMINAL_ENV', 'local').strip().lower() == 'local'
+            if show:
+                try:
+                    entry = resolve_agent(params.get('name'), include_project=local)
+                except AgentDefinitionError as exc:
+                    raise AuthorityRefusal('named_agent_unavailable', field='name', detail=str(exc)) from exc
+                return {**entry.summary(), 'raw': entry.raw}
+            catalog = agent_catalog(include_project=local)
+            return {'definitions': [entry.summary() for entry in catalog.entries],
+                    'issues': [{'path': str(issue.path), 'message': issue.message} for issue in catalog.issues]}
+
+    return await asyncio.to_thread(build)
 
 
 async def show_tools(connection, ref, params):

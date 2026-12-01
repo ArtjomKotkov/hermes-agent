@@ -163,10 +163,10 @@ def child_profile_scope(child: Any) -> contextlib.AbstractContextManager:
     return delegated_profile_scope(getattr(child, "_delegate_profile_home", None))
 
 
-def _profile_model_request(cfg: Mapping[str, Any]) -> dict[str, Any]:
+def _profile_model_request(cfg: Mapping[str, Any], *, named: bool = False) -> tuple[dict[str, Any], str | None]:
     """``resolve_runtime_provider`` kwargs for a profile's primary model, decoded by the same owner CLI startup
     uses (``resolve_startup_model_route``): a ``model.default`` alias takes the alias's model, endpoint and key."""
-    from hermes_cli.model_switch import resolve_startup_model_route
+    from hermes_cli.model_switch import find_startup_direct_alias, resolve_startup_model_route
     model_cfg = cfg.get("model")
     if isinstance(model_cfg, dict):
         model = model_cfg.get("default") or model_cfg.get("model")
@@ -175,14 +175,17 @@ def _profile_model_request(cfg: Mapping[str, Any]) -> dict[str, Any]:
         model, cfg_provider = (model_cfg if isinstance(model_cfg, str) else None), ""
     request: dict[str, Any] = {"target_model": model or None}
     if not isinstance(model, str) or not model.strip():
-        return request
+        return request, cfg_provider or None
+    alias_cfg = dict(cfg)
+    declared = find_startup_direct_alias(model, alias_cfg)
     startup = resolve_startup_model_route(
         model, current_provider=cfg_provider.lower(), user_providers=cfg.get("providers"),
-        custom_providers=cfg.get("custom_providers"), alias_config=dict(cfg))
+        custom_providers=cfg.get("custom_providers"), alias_config=alias_cfg, lookup_catalog=not named)
     if startup is not None:
         request = {"target_model": startup.model, "requested": startup.provider or None,
                    "explicit_base_url": startup.base_url or None, "explicit_api_key": startup.api_key or None}
-    return request
+    # Credential routing can intentionally turn a URL alias into generic Custom.
+    return request, declared.provider if declared is not None else request.get("requested") or cfg_provider or None
 
 
 def _refuse_under_worker_snapshot(home: Path) -> None:
@@ -197,9 +200,10 @@ def _refuse_under_worker_snapshot(home: Path) -> None:
             f"cannot run as the profile at {home}. Delegate without a profile.")
 
 
-def _profile_route(home: Path) -> TaskRoute:
+def _profile_route(home: Path, *, named: bool = False) -> TaskRoute:
     """The profile's own primary route, resolved inside its scope (its config.yaml + secrets). The
     child never borrows the launching profile's key, pool, fallback chain or reasoning level."""
+    from agent.named_agent_request import require_configured_endpoint
     from hermes_cli.config import load_config_readonly
     from hermes_cli.runtime_provider import resolve_runtime_provider
     from hermes_constants import resolve_reasoning_config
@@ -207,7 +211,9 @@ def _profile_route(home: Path) -> TaskRoute:
     _refuse_under_worker_snapshot(home)
     with delegated_profile_scope(home):
         cfg = load_config_readonly() or {}
-        request = _profile_model_request(cfg)
+        request, declared = _profile_model_request(cfg, named=named)
+        if named:
+            require_configured_endpoint(request.get("explicit_base_url"))
         try:
             rt = resolve_runtime_provider(**request)
         except Exception as exc:
@@ -227,7 +233,7 @@ def _profile_route(home: Path) -> TaskRoute:
         rt.get("api_key") or "no-key-required", rt.get("api_mode"), dict(rt.get("request_overrides") or {}),
         command=rt.get("command"), args=list(rt.get("args") or []),
     )
-    return TaskRoute(creds, {"fallback_providers": fallback if isinstance(fallback, list) else []},
+    return TaskRoute(creds, {"fallback_providers": fallback if isinstance(fallback, list) else [], "provider": declared},
                      ResolvedReasoning(resolve_reasoning_config(cfg, model or "")), home)
 
 
@@ -240,24 +246,57 @@ def _with_inherited_fallback(route: dict[str, Any], config: Mapping[str, Any]) -
     return route if inherited is None else {**route, "fallback_providers": inherited}
 
 
-def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> TaskRoute:
+def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str, *, named: bool = False) -> TaskRoute:
     if route.get("profile"):
-        return replace(_profile_route(_profile_home(route["profile"])), backend=backend)
-    creds = _resolve_delegation_credentials(route, parent_agent)
+        home = _profile_home(route["profile"])
+        if named:
+            from hermes_constants import get_hermes_home
+            from tools.delegate_tool import _parent_live_home
+
+            if home.resolve() != (_parent_live_home(parent_agent) or get_hermes_home()).resolve():
+                raise DelegationRouteError("Named agent definitions cannot be sent to another Hermes profile.")
+        return replace(_profile_route(home, named=named), backend=backend)
+    creds = _route_credentials(route, parent_agent, named)
     if route.get("service_tier") not in (None, ""):
         from tools.delegate_tool_tuning import task_service_tier
         creds = {**creds, **task_service_tier(str(route["service_tier"]), creds, parent_agent)}
     return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend)
 
 
+def _route_credentials(route, parent_agent, named):
+    # Azure's selected endpoint and inherited model are known before its resolver runs.
+    # Other providers may supply their own default model; preserve that priority.
+    if named and str(route.get("provider") or "").strip().lower() == "azure-foundry":
+        if not str(route.get("model") or "").strip() and (model := getattr(parent_agent, "model", None)):
+            route = {**route, "model": model}
+        return _resolve_delegation_credentials(route, parent_agent, use_selected_endpoint=True)
+    return _resolve_delegation_credentials(route, parent_agent)
+
+
+def _endpoint_validation_scope(named: bool) -> contextlib.AbstractContextManager:
+    if not named:
+        return contextlib.nullcontext()
+    from agent.named_agent_request import require_configured_endpoint
+    from hermes_cli.runtime_provider import validating_runtime_endpoints
+
+    return validating_runtime_endpoints(require_configured_endpoint)
+
+
 def _route_to_task_route(route: dict[str, Any], parent_agent: Any, cache: dict[str, TaskRoute],
-                         config: Optional[Mapping[str, Any]] = None, backend: str = "default") -> TaskRoute:
+                         config: Optional[Mapping[str, Any]] = None, backend: str = "default", *, named: bool = False) -> TaskRoute:
     label = route.get("label") if isinstance(route.get("label"), str) else None
     route = _with_inherited_fallback(route, config or {})
+    if named:
+        from agent.named_agent_request import require_configured_endpoint
+
+        require_configured_endpoint(route.get("base_url"))
     # The label is display-only: two labels on one route (or one profile) resolve once.
     key = json.dumps({k: v for k, v in route.items() if k != "label"}, sort_keys=True, default=str)
+    if named:
+        key = "named:" + key  # a cached ordinary resolution did not apply the named endpoint policy
     if key not in cache:
-        cache[key] = _resolve_route(route, parent_agent, backend)
+        with _endpoint_validation_scope(named):
+            cache[key] = _resolve_route(route, parent_agent, backend, named=named)
     return replace(cache[key], label=label)
 
 
@@ -336,14 +375,16 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
             route = _route_one(provider, declared, i, task, config)
             _check_backend_effort(i, route, config)
             request = {name: task[name] for name in declared if task.get(name) is not None}
-            routes.append(replace(_route_to_task_route(route, parent_agent, cache, config, provider.name),
+            routes.append(replace(_route_to_task_route(route, parent_agent, cache, config, provider.name,
+                                                      named=bool(task.get("agent_profile"))),
                                   request=request))
         except ValueError as exc:  # DelegationRouteError, the credential resolver's and the tier check's refusals
             routes.append(TaskRoute({}, {}, backend=provider.name, error=str(exc)))
     return routes, None
 
 
-def route_for_config(routing_cfg: dict[str, Any], parent_agent: Any) -> TaskRoute:
+def route_for_config(routing_cfg: dict[str, Any], parent_agent: Any, *, named: bool = False) -> TaskRoute:
     """The route an internal caller's explicit config block describes (``/review`` ->
     ``auxiliary.review``); bypasses the provider, as those callers own their route."""
-    return TaskRoute(_resolve_delegation_credentials(routing_cfg, parent_agent), routing_cfg)
+    with _endpoint_validation_scope(named):
+        return TaskRoute(_route_credentials(routing_cfg, parent_agent, named), routing_cfg)

@@ -58,6 +58,65 @@ delegate_task(tasks=[
 ])
 ```
 
+## Named agents
+
+Give a reusable subagent its own system instructions in a Markdown file. Put
+`reviewer.md` in `agents/` under the active Hermes profile, then write:
+
+```markdown
+---
+name: reviewer
+description: Reviews changes against the acceptance criteria.
+---
+Read the complete diff before giving a verdict. Report anything you could not verify.
+```
+
+The name must match the filename and use lowercase letters, digits, and hyphens.
+`name` and `description` are the supported YAML fields; other fields are reported
+and ignored, including Claude Code's model and tool settings. The Markdown body
+is passed whole to the child's system prompt, not added to the parent's task text.
+Definitions are limited to 32 KiB. A named launch needs a context window verified
+for its model, provider, endpoint, and API mode. OpenRouter requires an explicit
+`context_length` for the selected model and route; its catalog does not admit
+named launches. On other Chat Completions routes the endpoint can advertise the
+exact window; otherwise configure it for the route. Named launches do not
+support endpoint query parameters, which can select a different route than the
+one whose window was verified.
+
+When the classic CLI starts a session with `-m` pointing to an OpenRouter URL alias,
+it sends the gateway the resolved model and endpoint, not the alias name to look up again.
+The gateway must support the `openrouter_alias` field on `session.create` for this launch.
+Older clients do not need to send it. The field records the provider declaration for
+named-agent checks; it does not select credentials.
+Hermes checks the assembled request, including history, images, and prefills,
+before sending. It refuses an oversized request instead of truncating the role,
+and does not forward the role if a fallback changes the verified route.
+Named launches are not supported in managed worker sessions, or on ACP,
+Codex app-server, and MoA routes. Ordinary delegation is unchanged.
+Hermes skips request dumps, request observers, and prompt cache warming for
+named children, and withholds provider error bodies from their diagnostics.
+
+- `hermes agents list` lists definitions, sources, paths, and invalid files.
+  `hermes agents show reviewer` prints the exact Markdown. Both support `--json`.
+- In Desktop, `/agents list` opens the catalog, and `/agents show reviewer`
+  opens that definition directly. `/agents` still monitors running tasks.
+- `hermes agents import .claude/agents/reviewer.md` explicitly copies a Claude
+  definition without rewriting its instructions. For Markdown without frontmatter,
+  supply both `--name` and `--description`. Import does not overwrite an existing file.
+- To load `.hermes/agents/` in a local repository, add its absolute, resolved root to
+  `agents.trusted_project_dirs` in the active user's `config.yaml`. Only trust a
+  repository if you are willing to run its role instructions. The user definition
+  wins on a name collision, including when it is invalid; symlinked files or
+  directories are not loaded. Project definitions are not loaded for remote terminals.
+
+Ask in chat to start `reviewer`, or call
+`delegate_task(tasks=[{"agent_profile":"reviewer","goal":"Review this PR","context":"…"}])`.
+The name neither selects a model nor grants tools; model routing and `leaf` or
+`orchestrator` still apply independently. Named definitions are not copied into a
+second Hermes profile. Run details include the role's source, SHA-256 fingerprint,
+and the model that ran it. A continuation refuses a changed or missing definition;
+start a new task to use the new version.
+
 ## Structured Output (`output_schema`)
 
 Each task can carry an optional `output_schema`, a JSON Schema object the child's final answer must validate against. The child sees the schema up front as an output contract ("Your FINAL response must be ONLY the JSON value that validates against this JSON Schema"); when the answer comes back the parent validates it, and on failure sends the child exactly one bounded correction turn carrying the validation errors verbatim, with the output contract and its schema appended again. The task's result then gains `schema_valid` (true/false) and, on failure, `schema_errors`.

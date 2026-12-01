@@ -83,6 +83,8 @@ def _pin_environment() -> None:
     # Third-party packages pick a native backend at import time from ``sys.platform``
     # (psutil loads ``_pslinux`` and its POSIX-only imports); load them for the real host first.
     import psutil
+    import sysconfig
+    sysconfig.get_config_vars()  # Cache native sysconfig before simulating Linux (macOS selects a different module).
     sys.platform = "linux"  # skills index ``platforms:`` gate
 
     import hermes_time
@@ -225,13 +227,16 @@ def render(out: Path) -> int:
     """Render into *out* from a fresh child process and home, so nothing from the caller's
     environment, config or imported modules reaches the bytes."""
     with tempfile.TemporaryDirectory(prefix="prompt-surface-") as tmp:
-        home = Path(tmp) / "home"
+        # macOS /var is an alias of /private/var. Use the same spelling as
+        # the resolved runtime paths that _scrub removes from the snapshot.
+        sandbox = Path(tmp).resolve()
+        home = sandbox / "home"
         home.mkdir()
-        staging = Path(tmp) / "out"
+        staging = sandbox / "out"
         env = {
             "PATH": os.environ.get("PATH", ""), "HOME": str(home), "HERMES_HOME": str(home / ".hermes"),
             "TZ": "UTC", "LANG": "C.UTF-8", "PYTHONHASHSEED": "0", "PYTHONPATH": str(ROOT),
-            "TMPDIR": tmp, "PYTHONDONTWRITEBYTECODE": "1",
+            "TMPDIR": str(sandbox), "PYTHONDONTWRITEBYTECODE": "1",
             # Windows resolves ``Path.home()`` from USERPROFILE, never HOME.
             "USERPROFILE": str(home),
         }
@@ -240,7 +245,7 @@ def render(out: Path) -> int:
                 env[key] = os.environ[key]
         proc = subprocess.run(
             [sys.executable, str(Path(__file__).resolve()), "_child", str(staging)],
-            env=env, cwd=tmp, capture_output=True, text=True, encoding="utf-8", timeout=600, check=False,
+            env=env, cwd=sandbox, capture_output=True, text=True, encoding="utf-8", timeout=600, check=False,
         )
         if proc.returncode != 0:
             sys.stderr.write(proc.stderr[-6000:])

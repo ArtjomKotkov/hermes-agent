@@ -889,6 +889,7 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
     base_url = ((explicit_base_url or "").strip() or custom_provider.get("base_url", "")).rstrip("/")
     if not base_url:
         return None
+    rp._validate_runtime_endpoint(base_url)
     explicit_key = (explicit_api_key or "").strip()
     # The credential pool is the profile's auth store (``hermes auth add``), not config: a frozen
     # config snapshot still owes a pooled ``providers:`` entry its keys, or the turn ships the

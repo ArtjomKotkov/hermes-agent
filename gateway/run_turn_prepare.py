@@ -68,7 +68,11 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
         if record_notice:
             runner._pre_agent_fallback_notice = notice
         return fallback_entry['model'], _runtime_agent_kwargs(runtime)
-    return model, _runtime_agent_kwargs(runtime)
+    from gateway.session_local_route import declared_launch_provider
+    kwargs = _runtime_agent_kwargs(runtime)
+    if declared := declared_launch_provider(frozen, model, runtime):
+        kwargs['delegate_declared_provider'] = declared
+    return model, kwargs
 
 
 def _recover_or_remember_model(runner, skey, model):
@@ -324,6 +328,8 @@ class GatewayTurnPrepareMixin:
         }
         runtime["args"] = list(runtime["args"] or [])
         runtime["capabilities"] = dict(runtime["capabilities"] or {})
+        if declared := runtime_kwargs.get("delegate_declared_provider"):
+            runtime["delegate_declared_provider"] = declared
         base_request_overrides = dict(runtime_kwargs.get("request_overrides") or {})
         route = {
             "model": model,
@@ -331,6 +337,7 @@ class GatewayTurnPrepareMixin:
             "signature": (
                 model, runtime["provider"], runtime["requested_provider"], runtime["base_url"],
                 runtime["api_mode"], runtime["command"], tuple(runtime["args"]),
+                runtime.get("delegate_declared_provider"),
             ),
         }
         if tier is _TIER_FROM_RUNNER:

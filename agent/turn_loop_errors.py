@@ -13,6 +13,7 @@ import os
 import sys
 from typing import Any
 
+from agent.api_error_summary import named_agent_error_description
 from agent.message_metadata import append_message
 from agent.turn_failure_copy import short_detail, site_copy
 
@@ -55,6 +56,7 @@ def handle_outer_loop_error(
     # Count every escaped exception before classification so permanent failures
     # terminate even with an unlimited turn budget.
     _outer_error_count += 1
+    private_description = named_agent_error_description(agent, e)
 
     # Interpreter shutdown makes every executor op raise: break.
     # Phase-aware error classification. The huge outer try/except spans both the actual API request and all
@@ -69,7 +71,7 @@ def handle_outer_loop_error(
     # good — and each retry just spams another traceback. Break immediately so the turn exits cleanly.
     # (#93217)
     if sys.is_finalizing() or _is_interpreter_shutdown_error(e):
-        error_msg = f"Interpreter is shutting down — cannot continue (API call #{api_call_count}): {e}"
+        error_msg = f"Interpreter is shutting down — cannot continue (API call #{api_call_count}): {private_description or e}"
         try:
             agent._safe_print(f"❌ {error_msg}", diagnostic=True)
         except (OSError, ValueError):
@@ -101,9 +103,9 @@ def handle_outer_loop_error(
     )
 
     if _is_local_processing_error:
-        error_msg = f"Error during local message processing after API call #{api_call_count}: {e!s}"
+        error_msg = f"Error during local message processing after API call #{api_call_count}: {private_description or e}"
     else:
-        error_msg = f"Error during API call #{api_call_count}: {e!s}"
+        error_msg = f"Error during API call #{api_call_count}: {private_description or e}"
     # Honor the _vprint contract: suppress_status_output silences hard failures;
     # quiet_mode -q still shows them. Traceback is logged below.
     if getattr(agent, "suppress_status_output", False):
@@ -115,7 +117,10 @@ def handle_outer_loop_error(
             logger.error(error_msg)
 
     # ERROR level with traceback so outer-loop failures land in agent.log AND errors.log.
-    logger.exception("Outer loop error in API call #%d", api_call_count)
+    if private_description:
+        logger.error("Outer loop error in API call #%d (%s): %s", api_call_count, type(e).__name__, private_description)
+    else:
+        logger.exception("Outer loop error in API call #%d", api_call_count)
 
     # An appended assistant tool_calls message needs a role="tool" result per
     # tool_call_id; fill in error results for unanswered ones.
@@ -156,7 +161,7 @@ def handle_outer_loop_error(
         # card stops reading these as "unknown"/retryable. The deterministic local bug keeps
         # ``failed`` as it was (an incomplete, not failed, turn): flipping it made every such
         # child run a strike against the kanban dispatcher breaker.
-        detail = short_detail(e)
+        detail = short_detail(private_description or e)
         if _is_local_processing_error:
             _turn_exit_reason = f"local_processing_error({error_msg[:80]})"
             final_response = site_copy("local_processing_error", detail=detail)

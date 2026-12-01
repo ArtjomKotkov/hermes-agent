@@ -40,6 +40,23 @@ from utils import base_url_host_matches, base_url_hostname, base_url_path, env_i
 
 # A frozen session route's config (``frozen_runtime_config``); None = the live profile config.
 _FROZEN_RUNTIME_CONFIG: ContextVar[Optional[dict[str, Any]]] = ContextVar("_FROZEN_RUNTIME_CONFIG", default=None)
+_RUNTIME_ENDPOINT_VALIDATOR: ContextVar[Optional[Callable[[Any], None]]] = ContextVar("_RUNTIME_ENDPOINT_VALIDATOR", default=None)
+_SKIP_RUNTIME_MODEL_AUTODETECT: ContextVar[bool] = ContextVar("_SKIP_RUNTIME_MODEL_AUTODETECT", default=False)
+
+
+@contextmanager
+def validating_runtime_endpoints(validator: Callable[[Any], None]):
+    """Check raw endpoint selections in the resolver, before probes or diagnostics."""
+    token = _RUNTIME_ENDPOINT_VALIDATOR.set(validator)
+    try:
+        yield
+    finally:
+        _RUNTIME_ENDPOINT_VALIDATOR.reset(token)
+
+
+def _validate_runtime_endpoint(base_url: Any) -> None:
+    if (validator := _RUNTIME_ENDPOINT_VALIDATOR.get()) is not None and base_url:
+        validator(base_url)
 
 
 @contextmanager
@@ -178,7 +195,7 @@ def _parse_api_mode(raw: Any) -> Optional[str]:
     return normalized if normalized in _VALID_API_MODES or normalized in registered_api_modes() else None
 
 
-def _fallback_api_mode(provider: str, base_url: str, model: str = "") -> str:
+def _fallback_api_mode(provider: str, base_url: str, model: str = "", *, allow_network: bool = True) -> str:
     """api_mode when no explicit/persisted mode applies: URL detection (host-mandated wire shapes)
     first, then the transport the provider overlay declares via ``providers.determine_api_mode``
     (``openai-api`` pointed at us.api.openai.com 400'd on every tool call without it), then
@@ -189,7 +206,8 @@ def _fallback_api_mode(provider: str, base_url: str, model: str = "") -> str:
     detected = _detect_api_mode_for_url(base_url)
     if detected:
         return detected
-    declared = determine_api_mode(provider, base_url, model)
+    declared = (determine_api_mode(provider, base_url, model) if allow_network
+                else determine_api_mode(provider, base_url, model, allow_network=False))
     if declared == "anthropic_messages" and not _on_declared_anthropic_endpoint(provider, base_url):
         # The declared Anthropic transport describes the provider's own endpoint. A base_url
         # override at a foreign host (OpenAI-compatible relay, LiteLLM, egress proxy) or at the
@@ -359,6 +377,7 @@ _NO_ANTHROPIC_CREDENTIALS_MSG = ("No Anthropic credentials found. Run 'hermes au
 
 def _runtime(provider: str, api_mode: str, base_url: Any, api_key: Any, **extra: Any) -> dict[str, Any]:
     """Build a resolved-runtime dict; ``extra`` carries source/requested_provider/provider-specific keys."""
+    _validate_runtime_endpoint(base_url)
     if is_actual_route(provider, base_url):
         api_mode = "chat_completions"
         base_url = normalize_actual_base_url(base_url)
@@ -406,7 +425,10 @@ def _anthropic_base_url_override_ok(base_url: str) -> bool:
 def _anthropic_cfg_base_url(model_cfg: dict[str, Any]) -> str:
     """Config base_url for native Anthropic, or "" when absent/untrustworthy."""
     cfg_base_url = _config_base_url_for_provider(model_cfg, "anthropic")
-    return cfg_base_url if _anthropic_base_url_override_ok(cfg_base_url) else ""
+    if not _anthropic_base_url_override_ok(cfg_base_url):
+        return ""
+    _validate_runtime_endpoint(cfg_base_url)
+    return cfg_base_url
 
 
 def _anthropic_token_or_raise(*, model: str | None = None) -> str:
@@ -485,6 +507,7 @@ def _finalize_base_url(provider: str, api_mode: str, base_url: str) -> str:
     """Shared tail for pool-entry and api-key paths: OpenCode /v1 rule (OpenCode URLs end with /v1
     for OpenAI-compatible models but the Anthropic SDK prepends its own /v1/messages — strip for
     anthropic_messages, re-append otherwise), then LM Studio normalization."""
+    _validate_runtime_endpoint(base_url)
     if _models.opencode_provider_family(provider) is not None:
         base_url = _models.normalize_opencode_base_url(provider, api_mode, base_url)
     if provider == "lmstudio":
@@ -535,7 +558,9 @@ def _get_model_config() -> dict[str, Any]:
             cfg["provider"] = cfg_provider
         _default = cfg_model
     base_url = (cfg.get("base_url") or "").strip()
-    if not str(_default or "").strip() and base_url and base_url_hostname(base_url) in ("localhost", "127.0.0.1"):
+    if (not _SKIP_RUNTIME_MODEL_AUTODETECT.get() and not str(_default or "").strip() and base_url
+            and base_url_hostname(base_url) in ("localhost", "127.0.0.1")):
+        _validate_runtime_endpoint(base_url)
         detected = _auto_detect_local_model(base_url)
         if detected:
             cfg["default"] = detected
@@ -860,7 +885,10 @@ def _actual_local_key(provider: str, api_key: str, base_url: str) -> str:
 
 
 def _actual_url(provider: str, base_url: str) -> str:
-    return normalize_actual_base_url(base_url) if provider == "actual" else base_url
+    if provider == "actual":
+        _validate_runtime_endpoint(base_url)
+        return normalize_actual_base_url(base_url)
+    return base_url
 
 
 def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg, api_key, base_url, target_model):
@@ -1230,6 +1258,17 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
          api_mode to ``codex_app_server``; the rung's credential/endpoint is then not used
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
     OpenCode Zen/Go where different models route through different API surfaces)."""
+    # A named route with a known model must not probe an unused global endpoint to find its model.
+    skip_detect = _RUNTIME_ENDPOINT_VALIDATOR.get() is not None and bool(str(target_model or "").strip())
+    token = _SKIP_RUNTIME_MODEL_AUTODETECT.set(skip_detect)
+    try:
+        return _resolve_runtime_provider_once(requested, explicit_api_key, explicit_base_url, target_model)
+    finally:
+        _SKIP_RUNTIME_MODEL_AUTODETECT.reset(token)
+
+
+def _resolve_runtime_provider_once(requested, explicit_api_key, explicit_base_url, target_model) -> dict[str, Any]:
+    _validate_runtime_endpoint(explicit_base_url)
     requested_provider = resolve_requested_provider(requested)
     from hermes_cli.left_core_migration import recover_for_provider
     recover_for_provider(requested_provider)  # a provider whose plugin left core: install it before resolving
@@ -1240,6 +1279,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     # the anonymous ``custom`` it expands to is not.
     requested_alias = requested_provider
     requested_provider, explicit_base_url = expand_direct_api_alias(requested_provider, explicit_base_url)
+    _validate_runtime_endpoint(explicit_base_url)
     _raise_if_local_alias_missing_endpoint(requested_provider, explicit_base_url)
     runtime = next(r for r in _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model) if r)
     _raise_for_credentialless_bare_custom(requested_provider, runtime)

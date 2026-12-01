@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.api_error_summary import named_agent_error_description
 from agent.conversation_compression import (
     COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
     COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, compression_blocked_transiently,
@@ -363,6 +364,8 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
     input + max_tokens > window (shrink the OUTPUT cap only)."""
     agent = st.agent
     old_ctx = agent.context_compressor.context_length
+    # Provider text is useful for parsing limits, not safe to log for a named agent.
+    diagnostic = named_agent_error_description(agent, None) or error_msg[:200]
 
     available_out = parse_available_output_tokens_from_error(error_msg)
     if available_out is not None:
@@ -383,7 +386,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
             ),
             log=(
                 f"{agent.log_prefix}Output-cap error not routed into compression "
-                f"(max_tokens over provider cap): {error_msg[:200]}",
+                f"(max_tokens over provider cap): {diagnostic}",
             ),
             compression_exhausted=False,
         )
@@ -417,7 +420,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
             ),
             log=(
                 "%sProvider context rejection not explained by request size (~%s of %s tokens); "
-                "skipping compression: %s", agent.log_prefix, f"{request_tokens:,}", f"{window:,}", error_msg[:200],
+                "skipping compression: %s", agent.log_prefix, f"{request_tokens:,}", f"{window:,}", diagnostic,
             ),
             compression_exhausted=False, reason=FailoverReason.server_error.value, retryable=True,
         )

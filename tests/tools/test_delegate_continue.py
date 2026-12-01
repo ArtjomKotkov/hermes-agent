@@ -470,3 +470,65 @@ def test_timeout_continue_waits_for_worker_close_and_resource_cleanup(monkeypatc
             assert close_done.wait(10)
             if attempted and attempted.get("status") == "dispatched":
                 _completion(attempted["delegation_id"])
+
+
+@pytest.mark.parametrize("durable", [False, True])
+def test_named_continue_keeps_the_exact_role_and_refuses_edits(durable):
+    from hermes_constants import get_hermes_home
+    from tools.delegate_tool import delegate_task
+    from tools.delegate_tool_registry import _recent_subagents
+
+    role = get_hermes_home() / "agents" / "reviewer.md"
+    role.parent.mkdir(exist_ok=True)
+    original = "---\nname: reviewer\ndescription: Reviewer\n---\nThe entire role.\n"
+    role.write_text(original, encoding="utf-8")
+    scripted = _ScriptedModel()
+    parent = _parent()
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({"model": {
+        "default": parent.model, "provider": parent.provider, "base_url": parent.base_url,
+        "api_mode": parent.api_mode, "context_length": 131072,
+    }}), encoding="utf-8")
+
+    def build(**kwargs):
+        child = scripted(**kwargs)
+        for field in ("model", "provider", "base_url", "api_mode"):
+            setattr(child, field, kwargs[field])
+            setattr(child.context_compressor, field, kwargs[field])
+        child._named_verified_context = None
+        child.context_compressor.context_length = 131072
+        child._build_system_prompt.return_value = "Core instructions"
+        child.tools = []
+        return child
+
+    with patch("run_agent.AIAgent", side_effect=build):
+        spawn = json.loads(delegate_task(tasks=[{"goal": "Inspect the PR", "agent_profile": "reviewer"}],
+                                         background=True, parent_agent=parent))
+        assert spawn.get("status") == "dispatched", spawn
+        assert spawn["named_launches"][0]["agent_definition"]["name"] == "reviewer"
+        assert spawn["named_launches"][0]["model"] == "parent-model"
+        sid = spawn["subagent_ids"][0]
+        _completion(spawn["delegation_id"])
+        if durable:
+            _recent_subagents.pop(sid, None)
+        role.write_text(original.replace("entire", "different"), encoding="utf-8")
+        refused = json.loads(delegate_task(action="continue", subagent_id=sid, message="Round two",
+                                           background=True, parent_agent=parent))
+        assert "changed since launch" in refused.get("error", ""), refused
+        assert len(scripted.builds) == 1
+        role.write_text(original, encoding="utf-8")
+        followup = json.loads(delegate_task(action="continue", subagent_id=sid, message="Round two",
+                                            background=True, parent_agent=parent))
+        assert followup.get("status") == "dispatched", followup
+        _completion(followup["delegation_id"])
+        prompt = scripted.builds[0]["ephemeral_system_prompt"]
+        assert "The entire role.\n" in prompt
+        assert scripted.builds[1]["ephemeral_system_prompt"] == prompt
+
+        # Refuse the actual continuation text before announcing a new run.
+        from tools.delegation_live_log import live_transcript_root
+        root = live_transcript_root(get_hermes_home())
+        before = set(root.glob('*/manifest.json'))
+        oversized = json.loads(delegate_task(action="continue", subagent_id=sid, message="x" * 140_000,
+                                             background=True, parent_agent=parent))
+        assert 'context window' in oversized.get('error', ''), oversized
+        assert len(scripted.turns) == 2 and set(root.glob('*/manifest.json')) == before

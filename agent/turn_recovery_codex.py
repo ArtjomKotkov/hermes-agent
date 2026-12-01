@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from agent.api_error_summary import named_agent_error_description
 from agent.error_classifier import classify_api_error
 from agent.route_verdicts import route_visit
 from agent.turn_retry_state import TurnRetryState
@@ -114,5 +115,6 @@ def classify_codex_soft_failure(agent: Any, response: Any) -> tuple[Any, dict[st
     classified = classify_api_error(
         exc, provider=getattr(agent, "provider", "") or "", model=getattr(agent, "model", "") or "",
         base_url=str(getattr(agent, "base_url", "") or ""), api_key=getattr(agent, "api_key", None),
+        private_request=named_agent_error_description(agent, exc) is not None,
     )
     return classified, agent._extract_api_error_context(exc)

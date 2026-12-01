@@ -16,7 +16,9 @@ from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
 from tools.async_delegation import _new_delegation_id, record_unit_child
-from tools.delegate_tool_child_run import _attach_child, _close_child, _detach_child, _fabricated_entry, _signal_child_stop
+from tools.delegate_tool_child_run import (
+    _attach_child, _close_child, _detach_child, _fabricated_entry, _shown_agent_definition, _signal_child_stop,
+)
 from tools.delegate_tool_config import _get_max_async_children
 from tools.delegate_tool_progress import (
     SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, describe_subagent_failure, format_batch_tag,
@@ -419,6 +421,13 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
     if any(isinstance(s, str) and s for s in sids):
         payload["subagent_ids"] = sids
         payload["control_hint"] = _BACKGROUND_NOTES["control_hint"]
+    named_launches = [
+        {"task_index": index, "model": child.model, **identity}
+        for unit, _ in units for index, _, child in unit.children
+        if (identity := _shown_agent_definition(child))
+    ]
+    if named_launches:
+        payload["named_launches"] = named_launches
     if batch.refused:
         payload["refused"] = batch.refused
     if batch.live_paths:

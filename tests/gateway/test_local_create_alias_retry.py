@@ -16,6 +16,7 @@ CONFIG = (
     'model_aliases:\n'
     '  alias-key: {model: model-alias, provider: custom, base_url: "${P5_ENDPOINT}", api_key: "${P5_ALIAS_KEY}"}\n'
     '  twin-key: {model: model-alias, provider: custom, base_url: "${P5_ENDPOINT}", api_key: "${P5_ALIAS_KEY}"}\n'
+    '  or-mirror: {model: model-alias, provider: or, base_url: "${P5_ENDPOINT}", api_key: "${P5_ALIAS_KEY}"}\n'
     '  same-name: {model: same-name, provider: custom, base_url: "${P5_ENDPOINT}"}\n')
 
 
@@ -80,6 +81,142 @@ def _refusal(call, *args):
     with pytest.raises(AuthorityRefusal) as refused:
         call(*args)
     return refused.value.reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('typed_key,shell_key', [(None, 'cli-only-fixture'), ('typed-fixture', ''), (None, '')])
+async def test_classic_cli_create_keeps_the_owner_alias_declaration(owner, monkeypatch, typed_key, shell_key):
+    from types import SimpleNamespace
+
+    import cli as cli_module
+    from gateway.run_turn_prepare import _resolve_policy_agent_runtime
+    from gateway.session_policy import restore_policy
+    from hermes_cli.cli_init_mixin import CLIInitMixin, _gateway_launch
+    from hermes_cli.gateway_session_store import GatewaySessionStore
+    from hermes_cli.model_switch import DirectAlias
+    from hermes_cli import config as cfg
+
+    _, authority, connection = owner
+    monkeypatch.setenv('P5_ENDPOINT', 'http://endpoint-1.invalid/v1')
+    monkeypatch.setattr(cli_module, 'CLI_CONFIG', cfg.load_config())
+    # Two processes can expand the same alias differently. Only the CLI selects this route.
+    shell_alias = DirectAlias('cli-model', 'or', 'http://endpoint-1.invalid/v1', shell_key)
+    monkeypatch.setattr('hermes_cli.model_switch.find_startup_direct_alias',
+                        _split_alias_loader(shell_alias))
+    host = CLIInitMixin()
+    host._init_model_and_provider('or-mirror', None, typed_key, None)
+    store = GatewaySessionStore(SimpleNamespace())
+    store._create_parameters = ['openrouter_alias']
+
+    def create(launch):
+        params = store._create_params(launch, None, True)
+        assert params['model'] == 'cli-model' and params['provider'] == 'custom'
+        assert params.get('api_key') == (typed_key or shell_key or None)
+        assert params.get('openrouter_alias') is True
+        ref = _create(authority, connection, params)
+        assert _create(authority, connection, params) == ref
+        assert _refusal(_create, authority, connection, {k: v for k, v in params.items() if k != 'openrouter_alias'}) == 'invalid_params'
+        return ref
+
+    monkeypatch.setattr(store, 'create', create)
+    ref = store.open_session(host, _gateway_launch(host))
+    policy = restore_policy(_policy(authority, ref))
+    model, runtime = _resolve_policy_agent_runtime(SimpleNamespace(session_authority=authority), policy)
+    assert (model, runtime['provider']) == ('cli-model', 'custom')
+    assert runtime.get('api_key') != 'alias-key-1'
+    if typed_key or shell_key:
+        assert runtime['api_key'] == (typed_key or shell_key)
+    assert runtime.get('delegate_declared_provider') == 'openrouter'
+
+
+def test_classic_cli_moa_preset_does_not_declare_openrouter(monkeypatch):
+    from types import SimpleNamespace
+    from hermes_cli.cli_init_mixin import CLIInitMixin, _gateway_launch
+    from hermes_cli.gateway_session_store import GatewaySessionStore
+    from hermes_cli.model_switch import DirectAlias
+
+    alias = DirectAlias('moa:ensemble', 'or', 'http://mirror.invalid/v1', '')
+    monkeypatch.setattr('hermes_cli.model_switch.find_startup_direct_alias', _split_alias_loader(alias))
+    host = CLIInitMixin()
+    host._init_model_and_provider('or-mirror', None, None, None)
+    store = GatewaySessionStore(SimpleNamespace())
+    monkeypatch.setattr(store, 'create', lambda launch: launch)
+    launch = store.open_session(host, _gateway_launch(host))
+    assert isinstance(launch, dict)
+    assert (launch['provider'], launch['model']) == ('moa', 'ensemble')
+    assert 'openrouter_alias' not in launch
+
+
+def _split_alias_loader(shell_alias):
+    from hermes_cli.model_switch import find_startup_direct_alias
+
+    def read(name, alias_config=None):
+        if name == 'or-mirror' and alias_config is None:
+            return shell_alias
+        return find_startup_direct_alias(name, alias_config)
+    return read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('route', [{'openrouter_alias': False}, {'provider': 'openrouter'}, {'base_url': None}])
+async def test_openrouter_declaration_requires_a_fully_resolved_custom_route(owner, route):
+    home, authority, connection = owner
+    fields = {'model': 'm', 'provider': 'custom', 'base_url': 'https://example.invalid/v1', 'openrouter_alias': True, **route}
+    assert _refusal(_create, authority, connection, _params(home, **{k: v for k, v in fields.items() if v is not None})) == 'invalid_params'
+
+
+def test_old_gateway_refuses_only_the_unsupported_marked_launch():
+    from types import SimpleNamespace
+    from hermes_cli.gateway_client import GatewayClientError
+    from hermes_cli.gateway_session_store import GatewaySessionStore
+    store = GatewaySessionStore(SimpleNamespace())
+    store._create_parameters = ['model', 'provider', 'base_url']
+    route = {'model': 'm', 'provider': 'custom', 'base_url': 'https://example.invalid/v1'}
+    assert 'openrouter_alias' not in store._create_params(route, None, False)
+    with pytest.raises(GatewayClientError, match='update the gateway'):
+        store._create_params({**route, 'openrouter_alias': True}, None, False)
+
+
+@pytest.mark.asyncio
+async def test_exact_alias_retry_with_client_key(owner):
+    home, authority, connection = owner
+    params = _params(home, model='or-mirror', api_key='typed-fixture')
+    ref = _create(authority, connection, params)
+    assert _create(authority, connection, params) == ref
+    assert _refusal(_create, authority, connection, dict(params, api_key='replacement')) == 'admission_conflict'
+
+
+@pytest.mark.asyncio
+async def test_old_alias_and_explicit_url_keeps_the_original_receipt(owner):
+    from gateway.session_policy import restore_policy
+    home, authority, connection = owner
+    params = _params(home, model='or-mirror', base_url='http://endpoint-1.invalid/v1')
+    ref = _create(authority, connection, params)
+    frozen = restore_policy(_policy(authority, ref))
+    assert frozen.model == 'or-mirror' and 'model_requested' not in json.loads(frozen.request_json)
+    assert not frozen.credential_ref
+    assert _create(authority, connection, params) == ref
+    assert _refusal(_create, authority, connection, dict(params, base_url='http://other.invalid/v1')) == 'invalid_params'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('alias,declared', [('or-mirror', 'openrouter'), ('alias-key', None)])
+async def test_owner_preserves_the_selected_alias_declaration_without_changing_credentials(owner, alias, declared):
+    from types import SimpleNamespace
+
+    from gateway.run_turn_prepare import _resolve_policy_agent_runtime
+    from gateway.session_policy import restore_policy
+    from gateway.session_worker_construct import worker_route
+
+    home, authority, connection = owner
+    ref = _create(authority, connection, _params(home, model=alias))
+    policy = restore_policy(_policy(authority, ref))
+    model, runtime = _resolve_policy_agent_runtime(SimpleNamespace(session_authority=authority), policy)
+    assert (model, runtime['provider'], runtime['api_key']) == ('model-alias', 'custom', 'alias-key-1')
+    assert runtime.get('delegate_declared_provider') == declared
+    worker = worker_route(policy, {'api_key': 'alias-key-1'})
+    assert worker.get('delegate_declared_provider') == declared
+    assert worker['api_key'] == 'alias-key-1'
 
 
 @pytest.mark.asyncio

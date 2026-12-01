@@ -331,6 +331,13 @@ def direct_alias_runtime_request(alias: DirectAlias) -> tuple[str, Optional[str]
     return ("custom" if alias.base_url else (alias.provider or "custom")), direct_alias_api_key(alias) or None
 
 
+def declared_alias_provider(alias: DirectAlias) -> str | None:
+    """Semantic provider of a URL alias, separate from its host-bound credentials."""
+    from hermes_cli.auth import _plugin_aliases
+    declared = _clean(alias.provider).lower()
+    return "openrouter" if alias.base_url and _plugin_aliases().get(declared, declared) == "openrouter" else None
+
+
 # Hosts where plaintext HTTP is not a downgrade — no network hop to intercept.
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 
@@ -355,12 +362,23 @@ class StartupModelRoute(NamedTuple):
     provider: str = ""
     base_url: str = ""
     api_key: str = ""
+    declared_provider: str | None = None  # provenance only; never used to resolve credentials
+
+
+def find_startup_direct_alias(raw_model: str, alias_config: Optional[dict] = None) -> Optional[DirectAlias]:
+    """Return the selected alias as declared, before host-bound credential routing."""
+    if alias_config is None:
+        _ensure_direct_aliases()
+    aliases = DIRECT_ALIASES if alias_config is None else _load_direct_aliases(alias_config)
+    return aliases.get(_clean(raw_model).lower())
 
 
 def resolve_startup_model_route(
     raw_model: str, *, explicit_provider: str = "", current_provider: str = "",
     user_providers: Optional[dict] = None,
-    custom_providers: Optional[list] = None, alias_config: Optional[dict] = None) -> Optional[StartupModelRoute]:
+    custom_providers: Optional[list] = None, alias_config: Optional[dict] = None,
+    lookup_catalog: bool = True,
+) -> Optional[StartupModelRoute]:
     """Resolve aliases, ``provider:model`` and configured ``provider/model`` input at startup.
 
     ``HermesCLI`` is constructed before the interactive ``/model`` pipeline runs; resolving here
@@ -369,15 +387,14 @@ def resolve_startup_model_route(
     ``current_provider`` is a routing aggregator and the raw string is an aggregator-native slug
     (``anthropic/claude-opus-4.6`` on OpenRouter) the input stays on the aggregator — a
     ``providers:`` block for the same vendor must not steal the route. ``alias_config`` is a
-    caller's config snapshot to read aliases from instead of the process-global cache."""
+    caller's config snapshot to read aliases from instead of the process-global cache.
+    When ``lookup_catalog`` is false, an explicit OpenRouter route keeps exact slugs
+    without fetching the catalogue to arbitrate their provider prefix."""
     raw = _clean(raw_model)
     if not raw:
         return None
 
-    if alias_config is None:
-        _ensure_direct_aliases()
-    aliases = DIRECT_ALIASES if alias_config is None else _load_direct_aliases(alias_config)
-    direct = aliases.get(raw.lower())
+    direct = find_startup_direct_alias(raw, alias_config)
     if direct is not None:
         if explicit_provider:
             # An explicit --provider wins over the alias's own label; the alias contributes
@@ -390,7 +407,8 @@ def resolve_startup_model_route(
         # put the live vendor token on the foreign wire (#28660).
         alias_provider, alias_key = direct_alias_runtime_request(direct)
         return StartupModelRoute(
-            model=direct.model, provider=alias_provider, base_url=direct.base_url, api_key=alias_key or "")
+            model=direct.model, provider=alias_provider, base_url=direct.base_url, api_key=alias_key or "",
+            declared_provider=declared_alias_provider(direct))
 
     if explicit_provider:
         return None
@@ -413,7 +431,14 @@ def resolve_startup_model_route(
     if not prefix or not model:
         return None
 
-    if current_provider:
+    if current_provider and not lookup_catalog:
+        from hermes_cli.auth import _plugin_aliases
+
+        provider_name = current_provider.strip().lower()
+        if _plugin_aliases().get(provider_name, provider_name) == "openrouter":
+            return None
+
+    if current_provider and lookup_catalog:
         try:
             from hermes_cli.providers import is_routing_aggregator, normalize_provider as _norm_prov
             if is_routing_aggregator(_norm_prov(current_provider)):
@@ -471,6 +496,8 @@ class ModelSwitchResult:
     # provider's route. ``resolved_via_alias`` alone is also set by a built-in shortcut, an endpointless
     # entry or a process provider's declared id, which name a model like a plain pick.
     alias_endpoint_applied: bool = False
+
+    declared_provider: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1230,6 +1257,7 @@ class _Switch:
     target_provider: str = ""
     resolved_alias: str = ""
     alias_endpoint_applied: bool = False
+    declared_provider: str | None = None
     provider_label: str = ""
     api_key: str = ""
     base_url: str = ""
@@ -1642,6 +1670,7 @@ def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
         if da is not None and da.base_url:
             _apply_direct_alias_endpoint(st, da)
             st.alias_endpoint_applied = True
+            st.declared_provider = declared_alias_provider(da)
 
     # Fills an empty mode (alias cleared it) and overrides a STALE mode carried from previous
     # session state when the host mandates one wire protocol (e.g. gpt-5.x on api.openai.com
@@ -1799,7 +1828,8 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         usage_notice=usage_notice, provider_label=st.provider_label, resolved_via_alias=st.resolved_alias, capabilities=capabilities,
         runtime_capabilities={
             k: v for k, v in runtime_capabilities.items() if isinstance(k, str) and isinstance(v, bool)},
-        model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied)
+        model_info=model_info, is_global=st.is_global, alias_endpoint_applied=st.alias_endpoint_applied,
+        declared_provider=st.declared_provider)
 
 
 def switch_model(

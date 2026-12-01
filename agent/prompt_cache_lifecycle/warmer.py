@@ -946,7 +946,9 @@ def prompt_cache_warming_disabled(agent: Any) -> bool:
 def start_prompt_cache_warming(agent: Any, api_kwargs: Any, response: Any) -> None:
     """Called once per successful provider response with the request that produced it, after
     the response was folded into the prompt-cache clock."""
-    if not isinstance(api_kwargs, dict):
+    # Keep-alives replay the saved kwargs directly through the SDK, not the named
+    # agent's post-middleware request checks. The normal provider cache is unaffected.
+    if not isinstance(api_kwargs, dict) or isinstance(getattr(agent, "_named_agent_system_block", None), str):
         return
     try:
         get_prompt_cache_warmer(agent).start(api_kwargs, response)

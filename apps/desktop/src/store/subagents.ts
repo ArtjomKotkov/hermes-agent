@@ -1,3 +1,4 @@
+import type { NamedAgentIdentity } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { capitalize } from '@/lib/text'
@@ -22,6 +23,7 @@ export interface SubagentProgress {
    *  so concurrent/nested batches never merge into one group. */
   delegationId?: string
   model?: string
+  agentDefinition?: NamedAgentIdentity
   status: SubagentStatus
   taskCount: number
   taskIndex: number
@@ -45,6 +47,14 @@ export interface SubagentNode extends SubagentProgress {
 }
 
 export type SubagentPayload = Record<string, unknown>
+
+export function readNamedAgentIdentity(value: unknown): NamedAgentIdentity | undefined {
+  if (typeof value !== 'object' || value === null) {return}
+  const { name, path, source, fingerprint } = value as Record<string, unknown>
+
+  if (typeof name === 'string' && typeof path === 'string' && typeof fingerprint === 'string' &&
+      (source === 'user' || source === 'project')) {return { name, path, source, fingerprint }}
+}
 
 const TERMINAL: ReadonlySet<SubagentStatus> = new Set(['completed', 'failed', 'interrupted'])
 const MAX_STREAM = 24
@@ -223,6 +233,7 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     sessionId: str(payload.child_session_id) || prev?.sessionId,
     delegationId: str(payload.delegation_id) || prev?.delegationId,
     model: str(payload.model) || prev?.model,
+    agentDefinition: readNamedAgentIdentity(payload.agent_definition) ?? prev?.agentDefinition,
     status,
     taskCount: num(payload.task_count) ?? prev?.taskCount ?? 1,
     taskIndex: num(payload.task_index) ?? prev?.taskIndex ?? 0,

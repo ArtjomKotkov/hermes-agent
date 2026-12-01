@@ -38,6 +38,18 @@ describe('delegateRowsFromCall', () => {
     ])
   })
 
+  it('keeps role provenance for a background launch after a reload', () => {
+    const identity = { name: 'reviewer', source: 'user', path: '/profile/agents/reviewer.md', fingerprint: 'abc' }
+
+    const rows = delegateRowsFromCall({ tasks: [{ goal: 'A' }, { goal: 'B' }] }, {
+      status: 'dispatched',
+      named_launches: [{ task_index: 1, model: 'routed-model', agent_definition: identity }]
+    })
+
+    expect(rows[0].agentDefinition).toBeUndefined()
+    expect(rows[1]).toMatchObject({ status: 'dispatched', model: 'routed-model', agentDefinition: identity })
+  })
+
   it('takes status, model and duration from each settled result', () => {
     const rows = delegateRowsFromCall(
       { tasks: [{ goal: 'A' }, { goal: 'B' }] },

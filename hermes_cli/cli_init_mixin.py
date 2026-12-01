@@ -212,6 +212,7 @@ class CLIInitMixin:
         )
         # resume must not clobber an explicit -m with the session's stored model.
         self._explicit_model_override = bool(model)
+        _startup_route = None
         self.model = model or _config_model or ""
         _cfg_provider = _model_config.get("provider") or os.getenv("HERMES_INFERENCE_PROVIDER")
         _startup_provider_override = _startup_base_url_override = _startup_api_key_override = ""
@@ -226,10 +227,17 @@ class CLIInitMixin:
                 custom_providers=CLI_CONFIG.get("custom_providers"),
             )
             if _startup_route is not None:
+                _startup_api_key_override = _startup_route.api_key
+                if model and _startup_route.declared_provider:
+                    from hermes_cli.route_identity import normalize_route_base_url
+
+                    url = base_url or _startup_route.base_url
+                    if normalize_route_base_url(url) != normalize_route_base_url(_startup_route.base_url):
+                        _startup_api_key_override = ""  # the alias key belongs to its own endpoint
+
                 self.model = _startup_route.model
                 _startup_provider_override = _startup_route.provider
                 _startup_base_url_override = _startup_route.base_url
-                _startup_api_key_override = _startup_route.api_key
         # ``moa:<preset>`` selects the MoA virtual provider before provider resolution so the
         # real provider never sees the unknown model; the prefix wins over --provider.
         # A ``moa:<preset>`` model string selects the MoA virtual provider in one shot (parity with
@@ -259,6 +267,8 @@ class CLIInitMixin:
         # Only a provider the command line chose is gateway launch policy: the config default is the
         # gateway's to resolve, and a resume compares launch policy against the session's frozen route.
         self._explicit_provider = _moa_provider_override or provider or _startup_provider_override or None
+        self._launch_openrouter_alias = bool(model and self._explicit_provider == 'custom'
+                                            and _startup_route and _startup_route.declared_provider)
         # `--provider <custom>` without `-m` uses that entry's default_model, else the global
         # default goes to the custom endpoint and the compressor gets the wrong context length.
         # Explicit `-m` still wins. See #86978.

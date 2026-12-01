@@ -98,6 +98,10 @@ def perform_api_call(
                 next_api_kwargs, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
                 sanitize_harmony_tokens=agent._is_codex_backend(),
             )
+        if isinstance(getattr(agent, "_named_agent_system_block", None), str):
+            from agent.named_agent_request import check_outbound_request
+
+            check_outbound_request(agent, next_api_kwargs)
         if _use_streaming:
             return agent._interruptible_streaming_api_call(
                 next_api_kwargs, on_first_delta=_stop_spinner

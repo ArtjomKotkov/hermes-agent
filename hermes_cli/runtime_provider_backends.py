@@ -92,6 +92,7 @@ def _resolve_azure_foundry_runtime(*, requested_provider: str, model_cfg: dict[s
             "Azure Foundry requires a base URL. Set it via 'hermes model' or "
             "the AZURE_FOUNDRY_BASE_URL environment variable."
         )
+    rp._validate_runtime_endpoint(base_url)
     if cfg_api_mode == "anthropic_messages":
         base_url = re.sub(r"/v1/?$", "", base_url)
     if cfg_auth_mode == "entra_id":
@@ -141,6 +142,7 @@ def _resolve_openrouter_runtime(
     )
     base_url = ((explicit_base_url or "").strip() or env_custom_base_url or (cfg_base_url.strip() if use_config_base_url else "")
                 or env_openrouter_base_url or OPENROUTER_BASE_URL).rstrip("/")
+    rp._validate_runtime_endpoint(base_url)
     # Choose API key based on whether the resolved base_url targets OpenRouter. When hitting OpenRouter,
     # prefer OPENROUTER_API_KEY (issue #289). When hitting a custom endpoint (e.g. Z.ai, local LLM), prefer
     # OPENAI_API_KEY so the OpenRouter key doesn't leak to an unrelated provider (issues #420, #560).

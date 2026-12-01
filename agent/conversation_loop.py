@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
+from agent.api_error_summary import named_agent_error_description
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.message_metadata import append_message, without_persistence_fields
@@ -628,8 +629,9 @@ def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Op
         stop = _window_hard_stop(state, model_is_free=False, model_is_top_tier=top_tier) if state is not None else None
         # The server may word the refusal itself (``display_message`` on the 402): shown verbatim, so a
         # reword ships with the API. Without it, the stop line Hermes builds from the gauges.
-        display = context.get("display_message")
-        server_message = str(getattr(classified, "message", "") or "").strip()
+        private_description = named_agent_error_description(agent, classified)
+        display = None if private_description else context.get("display_message")
+        server_message = private_description or str(getattr(classified, "message", "") or "").strip()
         if isinstance(display, str) and display.strip():
             message = display.strip()
         elif stop:
@@ -1547,11 +1549,18 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
     return verdict
 
 
+def _named_request_refusal(state, exc) -> None:
+    state.final_response = str(exc)
+    state.failed, state._turn_exit_reason = True, "named_agent_request_refused"
+
+
 def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
     """One API call with its retry/recovery loop (guard → build → call → check, error handlers).
 
     Returns a turn result dict when a phase ends the turn, else None once the loop is left
     (success, a restart armed on ``s._retry``, interrupt, or retries exhausted)."""
+    from agent.named_agent_request import NamedAgentRequestError
+
     while s.retry_count < s.max_retries:
         _ng = _run_phase(nous_rate_limit_guard, agent, s)
         if _ng.action == "return":
@@ -1567,6 +1576,9 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
                 return _rc.result
             if _rc.action == "break":
                 return None
+        except NamedAgentRequestError as exc:
+            _named_request_refusal(s, exc)
+            return _finalize_from_state(agent, s)
         except InterruptedError:
             if _run_phase(handle_api_interrupt, agent, s).action == "break":
                 return None
@@ -1715,6 +1727,16 @@ def _run_conversation_turn(
         max_compression_attempts=getattr(agent, "max_compression_attempts", 3),
         **{f.name: getattr(_ctx, f.name.lstrip("_")) for f in fields(_LoopState) if f.name in _CTX_FIELDS},
     )
+    if isinstance(getattr(agent, "_named_agent_system_block", None), str):
+        from agent.named_agent_request import NamedAgentRequestError, require_child_route
+
+        try:
+            require_child_route(agent)
+            if moa_config:
+                raise NamedAgentRequestError("Named agents cannot send their instructions to a panel of MoA models.")
+        except NamedAgentRequestError as exc:
+            _named_request_refusal(s, exc)
+            return _finalize_from_state(agent, s)
     if (early_result := _turn_without_loop(agent, s, _ctx.plugin_block_message)) is not None:
         return early_result
 

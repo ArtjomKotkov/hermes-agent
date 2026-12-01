@@ -39,7 +39,7 @@ def test_overflow_exhaustion_is_non_retryable_context_overflow_with_slash_comman
 
 
 def _context_rejection(request_tokens: int, window: int = 65_536, error="HTTP 500: Context size has been exceeded.",
-                       base_url: str = "http://127.0.0.1:1234/v1", provider: str = "lmstudio"):
+                       base_url: str = "http://127.0.0.1:1234/v1", provider: str = "lmstudio", role=None):
     """Drive ``_recover_context_length`` with a provider "context exceeded" and a request the rough
     estimator prices at ``request_tokens`` against a ``window``-token model (no output cap)."""
     from unittest.mock import patch
@@ -52,6 +52,8 @@ def _context_rejection(request_tokens: int, window: int = 65_536, error="HTTP 50
     st.agent.max_tokens = None
     st.agent.context_compressor = SimpleNamespace(context_length=window)
     st.agent.provider, st.agent.base_url, st.agent.tools = provider, base_url, None
+    if role is not None:
+        st.agent._named_agent_system_block = role
     st.agent._buffer_vprint = st.agent._buffer_diagnostic_status = lambda *a, **k: None
     compressed = []
     st.agent._compress_context = lambda msgs, *a, **k: (compressed.append(1) or [{"role": "user", "content": "x"}], None)
@@ -60,6 +62,20 @@ def _context_rejection(request_tokens: int, window: int = 65_536, error="HTTP 50
          patch("agent.turn_overflow.time.sleep", lambda _: None):
         verdict = _recover_context_length(st, TurnRetryState(), error)
     return verdict, compressed
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["ordinary", "named"])
+@pytest.mark.parametrize("message,copy", [
+    ("max_tokens exceeds the output limit", "Output-cap error not routed into compression"),
+    ("Context size has been exceeded", "Provider context rejection not explained"),
+])
+def test_overflow_recovery_keeps_reflected_named_role_out_of_logs(caplog, named, message, copy):
+    reflected = "Review the synthetic quokka report"
+    verdict, compressed = _context_rejection(3_000, error=f"{message}: {reflected}",
+                                             role=f"{reflected} in full." if named else None)
+    assert verdict.action == "return" and not compressed
+    assert copy in caplog.text
+    assert (reflected in caplog.text) is not named
 
 
 def test_context_rejection_far_below_the_window_is_not_blamed_on_the_conversation():

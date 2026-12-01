@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 
-def resolve_launch_route(params: dict, config: dict) -> dict:
+DECLARED_LAUNCH_ROUTE = '_declared_launch_route'
+
+
+def resolve_launch_route(params: dict, config: dict, *, provenance: dict | None = None) -> dict:
     """Return ``params`` with an explicit launch model decoded the way every other startup path does.
 
     The client sends the raw ``-m`` string; the authority owns the profile whose ``model_aliases:``
@@ -13,7 +16,8 @@ def resolve_launch_route(params: dict, config: dict) -> dict:
     launches already carry their route.
     """
     model = params.get('model')
-    if not isinstance(model, str) or not model.strip() or 'base_url' in params or 'api_key' in params:
+    if (not isinstance(model, str) or not model.strip() or 'base_url' in params or 'api_key' in params
+            or 'openrouter_alias' in params):
         return params
     from hermes_cli.model_switch import resolve_startup_model_route
     model_cfg = config.get('model')
@@ -35,4 +39,20 @@ def resolve_launch_route(params: dict, config: dict) -> dict:
     if route.api_key:
         # An alias key is a launch key: authority memory only, revoked by restart (bind_launch_key).
         resolved['api_key'] = route.api_key
+    if provenance is not None and route.declared_provider:
+        provenance[DECLARED_LAUNCH_ROUTE] = [route.model, route.provider, resolved['base_url'], route.declared_provider]
     return resolved
+
+
+def declared_launch_provider(config: dict, model: str | None, runtime: dict) -> str | None:
+    """The declaration is provenance, never a request to resolve another provider's key."""
+    from hermes_cli.route_identity import normalize_route_base_url
+
+    saved = config.get(DECLARED_LAUNCH_ROUTE)
+    if not isinstance(saved, list) or len(saved) != 4:
+        return None
+    saved_model, saved_provider, saved_url, declared = saved
+    if (declared == 'openrouter' and saved_model == model and saved_provider == runtime.get('provider')
+            and saved_url and normalize_route_base_url(saved_url) == normalize_route_base_url(runtime.get('base_url'))):
+        return declared
+    return None

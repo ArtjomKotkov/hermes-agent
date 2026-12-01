@@ -15,7 +15,7 @@ import ssl
 import time
 from typing import Any, Dict, Optional
 
-from agent.api_error_summary import is_provider_stream_parse_error
+from agent.api_error_summary import is_provider_stream_parse_error, named_agent_error_description
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
 from agent.route_verdicts import route_visit
 from agent.turn_overflow import recover_from_overflow
@@ -62,6 +62,9 @@ def handle_api_error(
     the retry loop with ``restart_with_rebuilt_messages`` armed (``"break"``) so the pre-API
     preflight re-runs against the fallback's context window (#84733)."""
     _provider_overflow_recovery_pending = False
+    # The original is needed for message/body-based recovery; never send that
+    # text to an observer, status, or logger for a named request.
+    private_description = named_agent_error_description(agent, api_error)
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ApiErrorVerdict:
         return ApiErrorVerdict(
@@ -111,7 +114,7 @@ def handle_api_error(
         logger.warning(
             "%sInterpreter is shutting down — abandoning turn "
             "during API call #%d (%s)",
-            agent.log_prefix, api_call_count, api_error,
+            agent.log_prefix, api_call_count, private_description or api_error,
         )
         _shutdown_summary = "Turn abandoned: the process was shutting down before the model call could complete."
         return _verdict("return", {
@@ -127,7 +130,7 @@ def handle_api_error(
         model=getattr(agent, "model", "") or "", approx_tokens=approx_tokens,
         context_length=_ctx_len, num_messages=len(api_messages) if api_messages else 0,
         base_url=str(getattr(agent, "base_url", "") or ""),
-        api_key=getattr(agent, "api_key", None),
+        api_key=getattr(agent, "api_key", None), private_request=private_description is not None,
     )
     logger.debug(
         "Error classified: reason=%s status=%s retryable=%s compress=%s rotate=%s fallback=%s",
@@ -138,11 +141,12 @@ def handle_api_error(
     # The provider's own words for the switch notice, should this error end in a fallback.
     summarize = getattr(agent, "_summarize_api_error", None)
     from agent.fallback_notice import record_fallback_trigger
-    record_fallback_trigger(agent, classified.reason, str(summarize(api_error) if callable(summarize) else api_error))
+    record_fallback_trigger(agent, classified.reason, private_description or str(
+        summarize(api_error) if callable(summarize) else api_error))
     agent._invoke_api_request_error_hook(
         task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
         api_call_count=api_call_count, api_start_time=api_start_time, api_kwargs=api_kwargs,
-        error_type=type(api_error).__name__, error_message=str(api_error), status_code=status_code,
+        error_type=type(api_error).__name__, error_message=private_description or str(api_error), status_code=status_code,
         retry_count=retry_count, max_retries=max_retries, retryable=classified.retryable,
         reason=classified.reason.value,
     )
@@ -175,7 +179,8 @@ def handle_api_error(
         return _verdict("return", abort_turn_on_interrupt(
             agent, messages, conversation_history, api_call_count,
             abort_message="Interrupt detected during error handling, aborting retries.",
-            interrupt_text=f"Operation interrupted: handling API error ({error_type}: {agent._clean_error_message(str(api_error))}).",
+            interrupt_text=f"Operation interrupted: handling API error ({error_type}: "
+                           f"{agent._clean_error_message(private_description or str(api_error))}).",
         ))
 
     _ce = route_classified_error(

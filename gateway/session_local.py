@@ -319,6 +319,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     from gateway.run import _resolve_gateway_model
     from dataclasses import replace
     private_secrets = dict(trusted_secrets or {})
+    marks = {}
     client_key = params.get('api_key')  # the client's own; an alias's key is the owner's expansion
     if trusted_policy is not None:
         policy = trusted_policy
@@ -329,7 +330,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         raw_model, sent = params.get('model'), params
         with profile_env_scope():  # an alias's ``key_env`` / ``${VAR}`` key reads the same .env
             config = load_profile_config()
-            params = resolve_launch_route(params, config)
+            params = resolve_launch_route(params, config, provenance=marks)
         # A client's session.create is the one caller whose named folder may select the coding posture.
         policy = build_policy(params, config, private_secrets=private_secrets, workspace_posture=True,
                               client_local=client_local)
@@ -342,7 +343,8 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
             policy = replace(policy, request_json=json.dumps(
                 {**json.loads(policy.request_json), 'model_requested': raw_model, 'route_derived': derived},
                 sort_keys=True))
-        marks = {LOCAL_DESKTOP_CHAT: True} if desktop_local and policy.source == 'gui' else {}
+        if desktop_local and policy.source == 'gui':
+            marks[LOCAL_DESKTOP_CHAT] = True
         if policy.model is None:
             from hermes_cli.anon_auth import GUEST_MODEL
             policy = replace(policy, model=_resolve_gateway_model(policy.config()) or None)

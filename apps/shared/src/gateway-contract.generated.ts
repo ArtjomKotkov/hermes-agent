@@ -1537,6 +1537,534 @@ export interface DisplayLeaseReleaseParams {
   viewer_id?: string | null
   force?: boolean | null
 }
+/** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. */
+export interface CompletePathParams {
+  profile?: string | null
+  word?: string | null
+  cwd?: string | null
+  session_id?: string | null
+}
+export interface CompletionItemsResult {
+  items?: CompletionItem[]
+}
+/** One popover row; ``kind`` rides only on slash completions (command vs skill). */
+export interface CompletionItem {
+  text: string
+  display?: string
+  meta?: string
+  kind?: string | null
+}
+/** ``session_id`` binds skill completions to that session's profile and workspace (project skills); ``profile`` scopes a session-less request (a new-chat draft). */
+export interface CompleteSlashParams {
+  text?: string | null
+  session_id?: string | null
+  profile?: string | null
+}
+/** ``replace_from`` is the column the accepted item replaces from. */
+export interface CompleteSlashResult {
+  items?: CompletionItem[]
+  replace_from?: number | null
+}
+export interface PasteCollapseParams {
+  text?: string | null
+}
+export interface PasteCollapseResult {
+  placeholder: string
+  path: string
+  lines: number
+}
+export interface ModelSaveKeyParams {
+  slug: string
+  api_key: string
+  session_id?: string | null
+}
+export interface ModelSaveKeyResult {
+  provider: ModelOptionProvider
+}
+export interface ModelDisconnectParams {
+  slug: string
+  session_id?: string | null
+}
+export interface ModelDisconnectResult {
+  slug: string
+  name: string
+  disconnected: boolean
+}
+export interface ProfilesListParams {
+  profile?: string | null
+  include_sessions?: boolean | string | null
+}
+/** ``bot_mode_protocol`` tells clients this backend injects the teammate protocol itself; ``install_id`` (as on ``/api/status``) names the machine that answered. */
+export interface ProfilesListResult {
+  profiles?: ProfileRow[]
+  bot_mode_protocol?: boolean
+  install_id?: string
+}
+/** One roster row; the session fields are present only with ``include_sessions``. */
+export interface ProfileRow {
+  name: string
+  path: string
+  is_default?: boolean
+  model?: string | null
+  provider?: string | null
+  description?: string
+  display_name?: string
+  skill_count?: number
+  previous_names?: string[]
+  last_session?: ProfileSessionPreview | null
+  worker_session?: ProfileWorkerSession | null
+  canonical_session?: ProfileCanonicalSession | null
+  ui_meta_revisions?: Record<string, number>
+  ui_meta?: Record<string, unknown> | null
+  has_avatar?: boolean
+}
+/** Newest human-facing session of a profile (``_latest_profile_session_rows``). */
+export interface ProfileSessionPreview {
+  id: string
+  title?: string
+  preview?: string
+  started_at?: number
+  last_active?: number
+  message_count?: number
+  live_message_count?: number | null
+}
+/** Newest kanban/tool worker row, so rosters can show a profile as working. */
+export interface ProfileWorkerSession {
+  id: string
+  source?: string
+  title?: string
+  last_active?: number
+}
+/** The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip. */
+export interface ProfileCanonicalSession {
+  id: string
+  resolved_id: string
+  root_title?: string
+  title?: string
+  preview?: string
+  started_at?: number
+  last_active?: number
+  message_count?: number
+  live_message_count?: number | null
+}
+/** ``clone_from`` omitted = fresh profile + bundled skills (with ``clone_all``: a full copy of the active profile, no bundled skills); ``mirror_credentials`` and ``share_auth`` default on (the bot page's defaults) so a headless bot has a provider. */
+export interface ProfilesCreateParams {
+  profile?: string | null
+  name: string
+  description?: string | null
+  clone_from?: string | null
+  clone_all?: boolean | string | null
+  clone_channels?: boolean | string | null
+  no_skills?: boolean | string | null
+  no_alias?: boolean | string | null
+  soul?: string | null
+  model?: string | null
+  provider?: string | null
+  share_auth?: boolean | string | null
+  mirror_credentials?: boolean | string | null
+  clone_config?: boolean | string | null
+  sync_imports?: boolean | string | null
+  report?: boolean | string | null
+}
+export interface ProfilesCreateResult {
+  ok?: boolean
+  name: string
+  path: string
+  soul_written?: boolean
+  model_set?: boolean
+  mirrored: ProfileMirrored
+  warnings?: string[]
+  receipt?: ProfileCreateReceipt | null
+}
+/** What was copied from the launch profile; ``auth`` is ``"shared"`` when the new profile has no auth.json of its own and reads the default root's. */
+export interface ProfileMirrored {
+  env?: boolean
+  auth?: boolean | 'shared'
+  model_inherited?: boolean
+  voice?: boolean
+}
+/** What ``hermes profile create`` prints about a new profile, read on the machine (and in the profile scope) that made it: built after a local create, or sent by the gateway that made it (``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a local create never loads pydantic. A client treats a receipt missing a field, or with a wrong type, as an unknown outcome. */
+export interface ProfileCreateReceipt {
+  path: string
+  display_path: string
+  launch_label: string
+  source_label: string
+  skills_synced: number | null
+  skills_opted_out: boolean
+  alias_path: string | null
+  alias_collision: string | null
+  mirrored: Record<string, boolean | 'shared'>
+  warnings: string[]
+  cloned_plugins: string[]
+  memory_provider: string | null
+  channels_left_behind: string[]
+  shared_channels: string[]
+  served_now: boolean | null
+}
+export interface ProfileNameParams {
+  profile?: string | null
+  name?: string | null
+}
+/** Editor snapshot; ``toolsets_pinned`` says whether ``tools.enabled_toolsets`` is explicit. */
+export interface ProfilesDescribeResult {
+  name: string
+  description?: string
+  soul?: string
+  model: ProfileModelPin
+  skills?: CapabilityEntry[]
+  toolsets?: ToolsetEntry[]
+  toolsets_pinned?: boolean
+  mcp_servers?: McpServerEntry[]
+}
+export interface ProfileModelPin {
+  provider?: string
+  default?: string
+}
+export interface CapabilityEntry {
+  name: string
+  enabled?: boolean
+}
+export interface ToolsetEntry {
+  name: string
+  enabled?: boolean
+  label?: string
+  description?: string
+  tool_count?: number
+}
+export interface McpServerEntry {
+  name: string
+  enabled?: boolean
+  transport?: string
+}
+/** Sections are independent; ``ui_meta_expected_revisions`` is a per-key compare-and-swap. */
+export interface ProfilesConfigureParams {
+  profile?: string | null
+  name?: string | null
+  ui_meta?: Record<string, unknown> | null
+  ui_meta_expected_revisions?: Record<string, number> | null
+  soul?: string | null
+  description?: string | null
+  model?: string | null
+  provider?: string | null
+  confirm_expensive_model?: boolean | string | null
+  disabled_skills?: string[] | null
+  enabled_toolsets?: string[] | null
+  enabled_mcp_servers?: string[] | null
+}
+/** ``confirm_required`` mirrors ``config.set``: a guarded model pick wrote nothing yet. */
+export interface ProfilesConfigureResult {
+  ok: boolean
+  applied: ProfilesConfigureApplied
+  confirm_required?: boolean | null
+  confirm_message?: string | null
+}
+/** Per-section outcome; only the sections the request carried are present. */
+export interface ProfilesConfigureApplied {
+  ui_meta?: boolean | null
+  ui_meta_revisions?: Record<string, number> | null
+  ui_meta_conflicts?: Record<string, UiMetaConflict> | null
+  soul?: boolean | null
+  description?: boolean | null
+  model?: boolean | null
+  skills?: boolean | null
+  toolsets?: boolean | null
+  mcp_servers?: boolean | null
+}
+export interface UiMetaConflict {
+  expected?: unknown
+  actual?: number
+}
+/** ``data`` is a data URL or bare base64 (PNG/JPEG/WebP, sniffed); ``clear`` deletes instead. */
+export interface ProfilesSetAssetParams {
+  profile?: string | null
+  name?: string | null
+  asset?: string | null
+  data?: string | null
+  clear?: boolean | string | null
+}
+export interface ProfilesSetAssetResult {
+  ok?: boolean
+  asset: string
+  size?: number
+  removed?: number | null
+}
+export interface ProfilesGetAssetParams {
+  profile?: string | null
+  name?: string | null
+  asset?: string | null
+}
+/** Absent is ``found: false``, not an error. */
+export interface ProfilesGetAssetResult {
+  found: boolean
+  mime?: string | null
+  size?: number | null
+  data?: string | null
+}
+/** ``assume_fresh``: the unpackaged desktop's ``--fresh-install`` launch; the backend treats this machine as one that never used Hermes. Packaged builds never send it. */
+export interface OnboardingStateParams {
+  assume_fresh?: boolean
+}
+/** ``run``: onboarding opens on this launch (root config ``onboarding.run``, else a machine that never used Hermes). ``eligible``: this is the desktop's local backend and the welcome trial or a configured provider can carry the first chat. ``session_id``: the stored id of the onboarding chat still in progress, so a relaunch reopens it; ``run_id``: that run's id, which ``onboarding.ended`` names. */
+export interface OnboardingRunStateResult {
+  run: boolean
+  eligible: boolean
+  session_id?: string | null
+  run_id?: string | null
+}
+/** ``mark_profile_offered`` also latches ``onboarding.seen.profile_build_offered`` in the root config, so the first chat after onboarding gets the plain intro instead of the profile offer. */
+export interface OnboardingSetRunParams {
+  run: boolean
+  mark_profile_offered?: boolean
+}
+/** ``rerun``: start a new onboarding chat even when one is in progress (Settings, Run onboarding again; it never claims the welcome trial). ``fresh_launch``: the app's once-per-launch start; a run the app was closed on does not count, so its chat is deleted and the run starts over. ``facts_source``: whether the backend runs on the user's own computer. ``locale``: the desktop's UI language, preferred over the backend OS locale. ``assume_fresh``: as on ``onboarding.state``. A new run on a first install claims the welcome trial before its chat exists; a failed claim is error 5079 and leaves no guest and no chat. A claim that is blocked (another install took the trial) with no trial or provider to run on is error 5080 and opens no chat. */
+export interface OnboardingStartParams {
+  rerun?: boolean
+  fresh_launch?: boolean
+  assume_fresh?: boolean
+  facts_source?: OnboardingFactsSource
+  locale?: string | null
+}
+export type OnboardingFactsSource = 'local' | 'remote'
+/** ``session_id`` is the runtime id the client attaches to; ``resumed`` is true when an onboarding chat already in progress was reopened instead of a new one started. ``run_id`` names the run in ``onboarding.ended``. */
+export interface OnboardingStartResult {
+  session_id: string
+  stored_session_id: string
+  resumed: boolean
+  run_id: string
+}
+export interface OnboardingSkipParams {
+  session_id: string
+  profile?: string | null
+}
+export interface OnboardingSkipResult {
+  skipped: boolean
+}
+export interface VaultListResult {
+  items?: VaultItem[]
+}
+/** Metadata-only view (``VaultItemMeta.to_dict`` + ``backend``); never a secret. */
+export interface VaultItem {
+  id: string
+  kind: string
+  label: string
+  origin?: string | null
+  created_at?: string
+  identifier?: string | null
+  identifier_type?: string | null
+  has_otp?: boolean | null
+  allowed_origins?: string[] | null
+  backend: string
+}
+export interface VaultSourcesResult {
+  sources?: VaultSource[]
+}
+export interface VaultSource {
+  name: string
+  display_name: string
+  enabled: boolean
+  needs_unlock: boolean
+  unlocked: boolean
+  installed: boolean
+}
+export interface VaultSourceSetParams {
+  profile?: string | null
+  name?: string | null
+  enabled?: boolean | null
+}
+export interface VaultSourceSetResult {
+  name: string
+  enabled: boolean
+}
+/** The master password is consumed by the manager CLI and never stored or logged. */
+export interface VaultUnlockParams {
+  profile?: string | null
+  name?: string | null
+  password?: string | null
+}
+export interface VaultUnlockResult {
+  name: string
+  unlocked?: boolean
+}
+/** ``target`` is the opaque binding the renderer minted for one in-app browser tab. */
+export interface VaultPreviewFillParams {
+  profile?: string | null
+  handle: string
+  target: string
+}
+/** Counts and the page origin only: never a secret. */
+export interface VaultPreviewFillResult {
+  success: boolean
+  filled_fields?: number | null
+  origin?: string | null
+  error?: string | null
+  error_type?: string | null
+}
+export interface VaultLockParams {
+  profile?: string | null
+  name?: string | null
+}
+export interface VaultLockResult {
+  locked?: boolean
+}
+/** ``secret`` goes straight into the encrypted store; the result carries only the new id. */
+export interface VaultAddParams {
+  profile?: string | null
+  kind?: VaultKind | null
+  label?: string | null
+  origin?: string | null
+  secret?: Record<string, unknown> | null
+}
+export type VaultKind = 'login' | 'payment' | 'address'
+export interface VaultAddResult {
+  id: string
+}
+export interface VaultRemoveParams {
+  profile?: string | null
+  id?: string | null
+}
+export interface VaultRemoveResult {
+  removed: boolean
+}
+export interface SessionForeignListParams {
+  profile?: string | null
+  source?: ForeignSource | null
+  offset?: number | null
+  limit?: number | null
+}
+export type ForeignSource = 'claude' | 'codex'
+/** ``unreadable`` counts logs on this page that failed to parse. */
+export interface SessionForeignListResult {
+  sessions?: ForeignSessionRow[]
+  next_offset?: number | null
+  host: string
+  unreadable?: number
+}
+/** ``hermes_cli/foreign_sessions_browser.py::list_foreign_sessions`` — ``id`` is an opaque handle, never a path. */
+export interface ForeignSessionRow {
+  id: string
+  source: ForeignSource
+  label: string
+  title?: string
+  cwd?: string | null
+  mtime: number
+  turn_count?: number
+  excerpt?: string
+}
+export interface SessionForeignIdParams {
+  profile?: string | null
+  id?: string | null
+}
+/** Bounded to the last 40 turns / 8000 chars each; ``already_imported`` is the local id. */
+export interface SessionForeignPreviewResult {
+  messages?: ForeignTurn[]
+  total?: number
+  truncated?: boolean
+  already_imported?: string | null
+  cwd?: string | null
+}
+export interface ForeignTurn {
+  role: string
+  content: string
+}
+export interface SessionForeignImportResult {
+  session_id: string
+  already_imported?: boolean
+}
+export interface NamedAgentList {
+  definitions: NamedAgentDefinition[]
+  issues: NamedAgentIssue[]
+}
+export interface NamedAgentDefinition {
+  name: string
+  source: 'user' | 'project'
+  path: string
+  fingerprint: string
+  description: string
+  shadowed: boolean
+  ignored_fields: string[]
+}
+export interface NamedAgentIssue {
+  path: string
+  message: string
+}
+export interface NamedAgentShowParams {
+  session_id: string
+  profile?: string | null
+  name: string
+}
+export interface NamedAgentShow {
+  name: string
+  source: 'user' | 'project'
+  path: string
+  fingerprint: string
+  description: string
+  shadowed: boolean
+  ignored_fields: string[]
+  raw: string
+}
+/** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. */
+export interface SubagentListResult {
+  subagents?: SubagentSnapshot[]
+  delegations?: FailedDelegation[]
+}
+/** ``methods_subagents._SUBAGENT_SNAPSHOT_FIELDS`` projection of one live child record. */
+export interface SubagentSnapshot {
+  subagent_id: string
+  parent_id?: string | null
+  depth?: number | null
+  goal?: string | null
+  delegation_id?: string | null
+  model?: string | null
+  started_at?: number | null
+  status?: SubagentStatus | null
+  agent_definition?: NamedAgentIdentity | null
+  tool_count?: number | null
+  last_tool?: string | null
+  accepting_steer?: boolean | null
+  child_session_id?: string | null
+}
+/** Lifecycle of one delegated child (``tools/delegate_tool_child_run.py``); ``failed`` / ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal. */
+export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'error' | 'timeout' | 'interrupted'
+export interface NamedAgentIdentity {
+  name: string
+  source: 'user' | 'project'
+  path: string
+  fingerprint: string
+}
+/** ``async_delegation.failed_delegations_for_session`` row: one failed task of an async delegation. */
+export interface FailedDelegation {
+  delegation_id: string
+  task_index?: number
+  status: string
+  goal?: string
+  error?: string | null
+  dispatched_at?: number | null
+  completed_at?: number | null
+}
+export interface SubagentRosterResult {
+  sessions?: SubagentRosterEntry[]
+}
+export interface SubagentRosterEntry {
+  session_id: string
+  subagents?: number
+  background?: number
+}
+export interface SubagentIdParams {
+  session_id: string
+  profile?: string | null
+  subagent_id: string
+}
+export interface SubagentInterruptResult {
+  found: boolean
+  subagent_id: string
+}
+/** ``available`` is false while the child has no live transcript yet (or it was cleaned up). */
+export interface SubagentTailResult {
+  subagent_id: string
+  available?: boolean
+  text?: string
+  truncated?: boolean
+}
 export interface GroupsCapabilitiesParams {
   profile?: string | null
 }
@@ -2093,495 +2621,6 @@ export interface MachineInfo {
   vendor?: string | null
   wsl?: boolean | null
   container?: boolean | null
-}
-/** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. */
-export interface CompletePathParams {
-  profile?: string | null
-  word?: string | null
-  cwd?: string | null
-  session_id?: string | null
-}
-export interface CompletionItemsResult {
-  items?: CompletionItem[]
-}
-/** One popover row; ``kind`` rides only on slash completions (command vs skill). */
-export interface CompletionItem {
-  text: string
-  display?: string
-  meta?: string
-  kind?: string | null
-}
-/** ``session_id`` binds skill completions to that session's profile and workspace (project skills); ``profile`` scopes a session-less request (a new-chat draft). */
-export interface CompleteSlashParams {
-  text?: string | null
-  session_id?: string | null
-  profile?: string | null
-}
-/** ``replace_from`` is the column the accepted item replaces from. */
-export interface CompleteSlashResult {
-  items?: CompletionItem[]
-  replace_from?: number | null
-}
-export interface PasteCollapseParams {
-  text?: string | null
-}
-export interface PasteCollapseResult {
-  placeholder: string
-  path: string
-  lines: number
-}
-export interface ModelSaveKeyParams {
-  slug: string
-  api_key: string
-  session_id?: string | null
-}
-export interface ModelSaveKeyResult {
-  provider: ModelOptionProvider
-}
-export interface ModelDisconnectParams {
-  slug: string
-  session_id?: string | null
-}
-export interface ModelDisconnectResult {
-  slug: string
-  name: string
-  disconnected: boolean
-}
-export interface ProfilesListParams {
-  profile?: string | null
-  include_sessions?: boolean | string | null
-}
-/** ``bot_mode_protocol`` tells clients this backend injects the teammate protocol itself; ``install_id`` (as on ``/api/status``) names the machine that answered. */
-export interface ProfilesListResult {
-  profiles?: ProfileRow[]
-  bot_mode_protocol?: boolean
-  install_id?: string
-}
-/** One roster row; the session fields are present only with ``include_sessions``. */
-export interface ProfileRow {
-  name: string
-  path: string
-  is_default?: boolean
-  model?: string | null
-  provider?: string | null
-  description?: string
-  display_name?: string
-  skill_count?: number
-  previous_names?: string[]
-  last_session?: ProfileSessionPreview | null
-  worker_session?: ProfileWorkerSession | null
-  canonical_session?: ProfileCanonicalSession | null
-  ui_meta_revisions?: Record<string, number>
-  ui_meta?: Record<string, unknown> | null
-  has_avatar?: boolean
-}
-/** Newest human-facing session of a profile (``_latest_profile_session_rows``). */
-export interface ProfileSessionPreview {
-  id: string
-  title?: string
-  preview?: string
-  started_at?: number
-  last_active?: number
-  message_count?: number
-  live_message_count?: number | null
-}
-/** Newest kanban/tool worker row, so rosters can show a profile as working. */
-export interface ProfileWorkerSession {
-  id: string
-  source?: string
-  title?: string
-  last_active?: number
-}
-/** The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip. */
-export interface ProfileCanonicalSession {
-  id: string
-  resolved_id: string
-  root_title?: string
-  title?: string
-  preview?: string
-  started_at?: number
-  last_active?: number
-  message_count?: number
-  live_message_count?: number | null
-}
-/** ``clone_from`` omitted = fresh profile + bundled skills (with ``clone_all``: a full copy of the active profile, no bundled skills); ``mirror_credentials`` and ``share_auth`` default on (the bot page's defaults) so a headless bot has a provider. */
-export interface ProfilesCreateParams {
-  profile?: string | null
-  name: string
-  description?: string | null
-  clone_from?: string | null
-  clone_all?: boolean | string | null
-  clone_channels?: boolean | string | null
-  no_skills?: boolean | string | null
-  no_alias?: boolean | string | null
-  soul?: string | null
-  model?: string | null
-  provider?: string | null
-  share_auth?: boolean | string | null
-  mirror_credentials?: boolean | string | null
-  clone_config?: boolean | string | null
-  sync_imports?: boolean | string | null
-  report?: boolean | string | null
-}
-export interface ProfilesCreateResult {
-  ok?: boolean
-  name: string
-  path: string
-  soul_written?: boolean
-  model_set?: boolean
-  mirrored: ProfileMirrored
-  warnings?: string[]
-  receipt?: ProfileCreateReceipt | null
-}
-/** What was copied from the launch profile; ``auth`` is ``"shared"`` when the new profile has no auth.json of its own and reads the default root's. */
-export interface ProfileMirrored {
-  env?: boolean
-  auth?: boolean | 'shared'
-  model_inherited?: boolean
-  voice?: boolean
-}
-/** What ``hermes profile create`` prints about a new profile, read on the machine (and in the profile scope) that made it: built after a local create, or sent by the gateway that made it (``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a local create never loads pydantic. A client treats a receipt missing a field, or with a wrong type, as an unknown outcome. */
-export interface ProfileCreateReceipt {
-  path: string
-  display_path: string
-  launch_label: string
-  source_label: string
-  skills_synced: number | null
-  skills_opted_out: boolean
-  alias_path: string | null
-  alias_collision: string | null
-  mirrored: Record<string, boolean | 'shared'>
-  warnings: string[]
-  cloned_plugins: string[]
-  memory_provider: string | null
-  channels_left_behind: string[]
-  shared_channels: string[]
-  served_now: boolean | null
-}
-export interface ProfileNameParams {
-  profile?: string | null
-  name?: string | null
-}
-/** Editor snapshot; ``toolsets_pinned`` says whether ``tools.enabled_toolsets`` is explicit. */
-export interface ProfilesDescribeResult {
-  name: string
-  description?: string
-  soul?: string
-  model: ProfileModelPin
-  skills?: CapabilityEntry[]
-  toolsets?: ToolsetEntry[]
-  toolsets_pinned?: boolean
-  mcp_servers?: McpServerEntry[]
-}
-export interface ProfileModelPin {
-  provider?: string
-  default?: string
-}
-export interface CapabilityEntry {
-  name: string
-  enabled?: boolean
-}
-export interface ToolsetEntry {
-  name: string
-  enabled?: boolean
-  label?: string
-  description?: string
-  tool_count?: number
-}
-export interface McpServerEntry {
-  name: string
-  enabled?: boolean
-  transport?: string
-}
-/** Sections are independent; ``ui_meta_expected_revisions`` is a per-key compare-and-swap. */
-export interface ProfilesConfigureParams {
-  profile?: string | null
-  name?: string | null
-  ui_meta?: Record<string, unknown> | null
-  ui_meta_expected_revisions?: Record<string, number> | null
-  soul?: string | null
-  description?: string | null
-  model?: string | null
-  provider?: string | null
-  confirm_expensive_model?: boolean | string | null
-  disabled_skills?: string[] | null
-  enabled_toolsets?: string[] | null
-  enabled_mcp_servers?: string[] | null
-}
-/** ``confirm_required`` mirrors ``config.set``: a guarded model pick wrote nothing yet. */
-export interface ProfilesConfigureResult {
-  ok: boolean
-  applied: ProfilesConfigureApplied
-  confirm_required?: boolean | null
-  confirm_message?: string | null
-}
-/** Per-section outcome; only the sections the request carried are present. */
-export interface ProfilesConfigureApplied {
-  ui_meta?: boolean | null
-  ui_meta_revisions?: Record<string, number> | null
-  ui_meta_conflicts?: Record<string, UiMetaConflict> | null
-  soul?: boolean | null
-  description?: boolean | null
-  model?: boolean | null
-  skills?: boolean | null
-  toolsets?: boolean | null
-  mcp_servers?: boolean | null
-}
-export interface UiMetaConflict {
-  expected?: unknown
-  actual?: number
-}
-/** ``data`` is a data URL or bare base64 (PNG/JPEG/WebP, sniffed); ``clear`` deletes instead. */
-export interface ProfilesSetAssetParams {
-  profile?: string | null
-  name?: string | null
-  asset?: string | null
-  data?: string | null
-  clear?: boolean | string | null
-}
-export interface ProfilesSetAssetResult {
-  ok?: boolean
-  asset: string
-  size?: number
-  removed?: number | null
-}
-export interface ProfilesGetAssetParams {
-  profile?: string | null
-  name?: string | null
-  asset?: string | null
-}
-/** Absent is ``found: false``, not an error. */
-export interface ProfilesGetAssetResult {
-  found: boolean
-  mime?: string | null
-  size?: number | null
-  data?: string | null
-}
-/** ``assume_fresh``: the unpackaged desktop's ``--fresh-install`` launch; the backend treats this machine as one that never used Hermes. Packaged builds never send it. */
-export interface OnboardingStateParams {
-  assume_fresh?: boolean
-}
-/** ``run``: onboarding opens on this launch (root config ``onboarding.run``, else a machine that never used Hermes). ``eligible``: this is the desktop's local backend and the welcome trial or a configured provider can carry the first chat. ``session_id``: the stored id of the onboarding chat still in progress, so a relaunch reopens it; ``run_id``: that run's id, which ``onboarding.ended`` names. */
-export interface OnboardingRunStateResult {
-  run: boolean
-  eligible: boolean
-  session_id?: string | null
-  run_id?: string | null
-}
-/** ``mark_profile_offered`` also latches ``onboarding.seen.profile_build_offered`` in the root config, so the first chat after onboarding gets the plain intro instead of the profile offer. */
-export interface OnboardingSetRunParams {
-  run: boolean
-  mark_profile_offered?: boolean
-}
-/** ``rerun``: start a new onboarding chat even when one is in progress (Settings, Run onboarding again; it never claims the welcome trial). ``fresh_launch``: the app's once-per-launch start; a run the app was closed on does not count, so its chat is deleted and the run starts over. ``facts_source``: whether the backend runs on the user's own computer. ``locale``: the desktop's UI language, preferred over the backend OS locale. ``assume_fresh``: as on ``onboarding.state``. A new run on a first install claims the welcome trial before its chat exists; a failed claim is error 5079 and leaves no guest and no chat. A claim that is blocked (another install took the trial) with no trial or provider to run on is error 5080 and opens no chat. */
-export interface OnboardingStartParams {
-  rerun?: boolean
-  fresh_launch?: boolean
-  assume_fresh?: boolean
-  facts_source?: OnboardingFactsSource
-  locale?: string | null
-}
-export type OnboardingFactsSource = 'local' | 'remote'
-/** ``session_id`` is the runtime id the client attaches to; ``resumed`` is true when an onboarding chat already in progress was reopened instead of a new one started. ``run_id`` names the run in ``onboarding.ended``. */
-export interface OnboardingStartResult {
-  session_id: string
-  stored_session_id: string
-  resumed: boolean
-  run_id: string
-}
-export interface OnboardingSkipParams {
-  session_id: string
-  profile?: string | null
-}
-export interface OnboardingSkipResult {
-  skipped: boolean
-}
-export interface VaultListResult {
-  items?: VaultItem[]
-}
-/** Metadata-only view (``VaultItemMeta.to_dict`` + ``backend``); never a secret. */
-export interface VaultItem {
-  id: string
-  kind: string
-  label: string
-  origin?: string | null
-  created_at?: string
-  identifier?: string | null
-  identifier_type?: string | null
-  has_otp?: boolean | null
-  allowed_origins?: string[] | null
-  backend: string
-}
-export interface VaultSourcesResult {
-  sources?: VaultSource[]
-}
-export interface VaultSource {
-  name: string
-  display_name: string
-  enabled: boolean
-  needs_unlock: boolean
-  unlocked: boolean
-  installed: boolean
-}
-export interface VaultSourceSetParams {
-  profile?: string | null
-  name?: string | null
-  enabled?: boolean | null
-}
-export interface VaultSourceSetResult {
-  name: string
-  enabled: boolean
-}
-/** The master password is consumed by the manager CLI and never stored or logged. */
-export interface VaultUnlockParams {
-  profile?: string | null
-  name?: string | null
-  password?: string | null
-}
-export interface VaultUnlockResult {
-  name: string
-  unlocked?: boolean
-}
-/** ``target`` is the opaque binding the renderer minted for one in-app browser tab. */
-export interface VaultPreviewFillParams {
-  profile?: string | null
-  handle: string
-  target: string
-}
-/** Counts and the page origin only: never a secret. */
-export interface VaultPreviewFillResult {
-  success: boolean
-  filled_fields?: number | null
-  origin?: string | null
-  error?: string | null
-  error_type?: string | null
-}
-export interface VaultLockParams {
-  profile?: string | null
-  name?: string | null
-}
-export interface VaultLockResult {
-  locked?: boolean
-}
-/** ``secret`` goes straight into the encrypted store; the result carries only the new id. */
-export interface VaultAddParams {
-  profile?: string | null
-  kind?: VaultKind | null
-  label?: string | null
-  origin?: string | null
-  secret?: Record<string, unknown> | null
-}
-export type VaultKind = 'login' | 'payment' | 'address'
-export interface VaultAddResult {
-  id: string
-}
-export interface VaultRemoveParams {
-  profile?: string | null
-  id?: string | null
-}
-export interface VaultRemoveResult {
-  removed: boolean
-}
-export interface SessionForeignListParams {
-  profile?: string | null
-  source?: ForeignSource | null
-  offset?: number | null
-  limit?: number | null
-}
-export type ForeignSource = 'claude' | 'codex'
-/** ``unreadable`` counts logs on this page that failed to parse. */
-export interface SessionForeignListResult {
-  sessions?: ForeignSessionRow[]
-  next_offset?: number | null
-  host: string
-  unreadable?: number
-}
-/** ``hermes_cli/foreign_sessions_browser.py::list_foreign_sessions`` — ``id`` is an opaque handle, never a path. */
-export interface ForeignSessionRow {
-  id: string
-  source: ForeignSource
-  label: string
-  title?: string
-  cwd?: string | null
-  mtime: number
-  turn_count?: number
-  excerpt?: string
-}
-export interface SessionForeignIdParams {
-  profile?: string | null
-  id?: string | null
-}
-/** Bounded to the last 40 turns / 8000 chars each; ``already_imported`` is the local id. */
-export interface SessionForeignPreviewResult {
-  messages?: ForeignTurn[]
-  total?: number
-  truncated?: boolean
-  already_imported?: string | null
-  cwd?: string | null
-}
-export interface ForeignTurn {
-  role: string
-  content: string
-}
-export interface SessionForeignImportResult {
-  session_id: string
-  already_imported?: boolean
-}
-/** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. */
-export interface SubagentListResult {
-  subagents?: SubagentSnapshot[]
-  delegations?: FailedDelegation[]
-}
-/** ``methods_subagents._SUBAGENT_SNAPSHOT_FIELDS`` projection of one live child record. */
-export interface SubagentSnapshot {
-  subagent_id: string
-  parent_id?: string | null
-  depth?: number | null
-  goal?: string | null
-  delegation_id?: string | null
-  model?: string | null
-  started_at?: number | null
-  status?: SubagentStatus | null
-  tool_count?: number | null
-  last_tool?: string | null
-  accepting_steer?: boolean | null
-  child_session_id?: string | null
-}
-/** Lifecycle of one delegated child (``tools/delegate_tool_child_run.py``); ``failed`` / ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal. */
-export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'error' | 'timeout' | 'interrupted'
-/** ``async_delegation.failed_delegations_for_session`` row: one failed task of an async delegation. */
-export interface FailedDelegation {
-  delegation_id: string
-  task_index?: number
-  status: string
-  goal?: string
-  error?: string | null
-  dispatched_at?: number | null
-  completed_at?: number | null
-}
-export interface SubagentRosterResult {
-  sessions?: SubagentRosterEntry[]
-}
-export interface SubagentRosterEntry {
-  session_id: string
-  subagents?: number
-  background?: number
-}
-export interface SubagentIdParams {
-  session_id: string
-  profile?: string | null
-  subagent_id: string
-}
-export interface SubagentInterruptResult {
-  found: boolean
-  subagent_id: string
-}
-/** ``available`` is false while the child has no live transcript yet (or it was cleaned up). */
-export interface SubagentTailResult {
-  subagent_id: string
-  available?: boolean
-  text?: string
-  truncated?: boolean
 }
 /** ``methods_projects._projects_payload``: every project (archived included) + the active id. */
 export interface ProjectsPayload {
@@ -5253,6 +5292,7 @@ export interface CanonicalCreateParams {
   provider?: string | null
   base_url?: string | null
   api_key?: string | null
+  openrouter_alias?: true | null
   toolsets?: string[] | null
   reasoning?: string | null
   max_turns?: number | string | null
@@ -6303,6 +6343,7 @@ export interface SubagentEventPayload {
   delegation_id?: string | null
   depth?: number | null
   model?: string | null
+  agent_definition?: NamedAgentIdentity | null
   tool_count?: number | null
   toolsets?: string[] | null
   input_tokens?: number | null
@@ -6898,6 +6939,10 @@ export interface RpcMethods {
   'spawn_tree.load': { params: SpawnTreeLoadParams; result: SpawnTreeLoadResult }
   /** Persist a finished delegation tree snapshot under the session's spawn-trees dir. */
   'spawn_tree.save': { params: SpawnTreeSaveParams; result: SpawnTreeSaveResult }
+  /** List definitions available to this attached session without exposing instructions. */
+  'subagent.definitions.list': { params: SessionParams; result: NamedAgentList }
+  /** Read the exact Markdown source of one available named agent. */
+  'subagent.definitions.show': { params: NamedAgentShowParams; result: NamedAgentShow }
   /** Hard-interrupt one owned child; ``found`` is false when it already finished. */
   'subagent.interrupt': { params: SubagentIdParams; result: SubagentInterruptResult }
   /** Live children owned by this session (other sessions' children never leak). */
@@ -7201,6 +7246,8 @@ export const RPC_METHODS = [
   'spawn_tree.list',
   'spawn_tree.load',
   'spawn_tree.save',
+  'subagent.definitions.list',
+  'subagent.definitions.show',
   'subagent.interrupt',
   'subagent.list',
   'subagent.roster',

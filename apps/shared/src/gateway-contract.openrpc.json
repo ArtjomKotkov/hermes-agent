@@ -4147,6 +4147,42 @@
       }
     },
     {
+      "name": "subagent.definitions.list",
+      "summary": "List definitions available to this attached session without exposing instructions.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NamedAgentList"
+        }
+      }
+    },
+    {
+      "name": "subagent.definitions.show",
+      "summary": "Read the exact Markdown source of one available named agent.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/NamedAgentShowParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NamedAgentShow"
+        }
+      }
+    },
+    {
       "name": "subagent.interrupt",
       "summary": "Hard-interrupt one owned child; ``found`` is false when it already finished.",
       "params": [
@@ -9039,6 +9075,19 @@
             ],
             "default": null,
             "title": "Api Key"
+          },
+          "openrouter_alias": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Openrouter Alias"
           },
           "toolsets": {
             "anyOf": [
@@ -26160,6 +26209,221 @@
           "provider"
         ],
         "title": "ModelSaveKeyResult",
+        "type": "object"
+      },
+      "NamedAgentDefinition": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "user",
+              "project"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "shadowed": {
+            "title": "Shadowed",
+            "type": "boolean"
+          },
+          "ignored_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ignored Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "source",
+          "path",
+          "fingerprint",
+          "description",
+          "shadowed",
+          "ignored_fields"
+        ],
+        "title": "NamedAgentDefinition",
+        "type": "object"
+      },
+      "NamedAgentIdentity": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "user",
+              "project"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "source",
+          "path",
+          "fingerprint"
+        ],
+        "title": "NamedAgentIdentity",
+        "type": "object"
+      },
+      "NamedAgentIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "message"
+        ],
+        "title": "NamedAgentIssue",
+        "type": "object"
+      },
+      "NamedAgentList": {
+        "additionalProperties": false,
+        "properties": {
+          "definitions": {
+            "items": {
+              "$ref": "#/components/schemas/NamedAgentDefinition"
+            },
+            "title": "Definitions",
+            "type": "array"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/NamedAgentIssue"
+            },
+            "title": "Issues",
+            "type": "array"
+          }
+        },
+        "required": [
+          "definitions",
+          "issues"
+        ],
+        "title": "NamedAgentList",
+        "type": "object"
+      },
+      "NamedAgentShow": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "user",
+              "project"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "shadowed": {
+            "title": "Shadowed",
+            "type": "boolean"
+          },
+          "ignored_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ignored Fields",
+            "type": "array"
+          },
+          "raw": {
+            "title": "Raw",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "source",
+          "path",
+          "fingerprint",
+          "description",
+          "shadowed",
+          "ignored_fields",
+          "raw"
+        ],
+        "title": "NamedAgentShow",
+        "type": "object"
+      },
+      "NamedAgentShowParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "name"
+        ],
+        "title": "NamedAgentShowParams",
         "type": "object"
       },
       "NoticePayload": {
@@ -45278,6 +45542,17 @@
             "default": null,
             "title": "Model"
           },
+          "agent_definition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NamedAgentIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "tool_count": {
             "anyOf": [
               {
@@ -45697,6 +45972,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/SubagentStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "agent_definition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NamedAgentIdentity"
               },
               {
                 "type": "null"

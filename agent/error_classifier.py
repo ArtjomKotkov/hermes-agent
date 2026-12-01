@@ -811,6 +811,7 @@ class _Ctx:
     num_messages: int
     base_url: str = ""  # the route the call went to; "" when the caller did not say
     anonymous: bool = False
+    private_request: bool = False
 
     def __post_init__(self) -> None:
         self.error_type = type(self.error).__name__
@@ -833,10 +834,15 @@ def _plugin_verdict(c: _Ctx) -> Optional[Verdict]:
     failures; this guard only covers import/dispatch failure."""
     try:
         from hermes_cli.plugins import get_plugin_error_classification
+        # Plugin hooks can observe arbitrary turns. Keep the full provider error for
+        # the route's own classifier and built-in recovery, not this hook payload.
         verdict = get_plugin_error_classification(
             provider=c.provider, model=c.model, status_code=c.status_code, error_type=c.error_type,
-            error_code=c.error_code, error_message=c.msg, error_body=c.body, error=c.error,
             approx_tokens=c.approx_tokens, context_length=c.context_length, num_messages=c.num_messages,
+            error_code="" if c.private_request else c.error_code,
+            error_message="" if c.private_request else c.msg,
+            error_body=None if c.private_request else c.body,
+            error=None if c.private_request else c.error,
         )
     except Exception as exc:
         logger.debug("Plugin error classification unavailable: %s", exc)
@@ -863,7 +869,8 @@ def _profile_verdict(c: _Ctx) -> Optional[Verdict]:
         result = hook(c.error, status_code=c.status_code, error_code=c.error_code, message=c.msg,
                       body=c.body, model=c.model)
     except Exception as exc:
-        logger.debug("Provider profile error classification failed for %s: %s", c.provider_slug, exc)
+        logger.debug("Provider profile error classification failed for %s: %s", c.provider_slug,
+                     type(exc).__name__ if c.private_request else exc)
         return None
     if not isinstance(result, dict):
         return None
@@ -1137,14 +1144,15 @@ def classify_api_error(
     error: Exception, *, provider: str = "", model: str = "",
     approx_tokens: int = 0, context_length: int = 200000, num_messages: int = 0,
     base_url: str = "",
-    api_key: Any = None,
+    api_key: Any = None, private_request: bool = False,
 ) -> ClassifiedError:
     """Classify an API error into a structured recovery recommendation (see ``_STAGES``).
 
     ``base_url`` (optional) is the route the call went to; the Nous welcome tier keys its
     dark-tier 403 on it because that refusal carries no distinguishing message.
     ``api_key`` identifies an anonymous request; a host or fairshare reason alone does not.
-    The credential is never included in the returned context."""
+    The credential is never included in the returned context. ``private_request``
+    limits the plugin hook to metadata without changing the built-in classifier."""
     from hermes_cli.anon_auth import is_anonymous_request
     status_code = _extract_status_code(error)
     # Some SDK RateLimitError / AuthenticationError classes set no .status_code; the class names it.
@@ -1155,7 +1163,7 @@ def classify_api_error(
     c = _Ctx(
         error, status_code, body, _build_error_msg(error, body), provider, model,
         approx_tokens, context_length, num_messages, str(base_url or ""),
-        anonymous=is_anonymous_request(provider, api_key),
+        anonymous=is_anonymous_request(provider, api_key), private_request=private_request,
     )
     stage, verdict = next(((s, v) for s in _STAGES if (v := s(c)) is not None), (None, _V_UNKNOWN))
     extra = _shape_context(c, verdict, hooked=stage in (_plugin_verdict, _profile_verdict))
@@ -1439,7 +1447,8 @@ def _classify_400(c: _Ctx) -> Verdict:
             "Malformed message array 400 (invalid request body) classified as format_error, NOT context "
             "overflow — failing fast + falling back instead of entering the compression loop. This usually "
             "means an empty-content assistant stub is in the transcript; num_messages=%s approx_tokens=%s. "
-            "error=%.200s", c.num_messages, c.approx_tokens, msg,
+            "error=%.200s", c.num_messages, c.approx_tokens,
+            "provider details withheld" if c.private_request else msg,
         )
         return _V_FORMAT_ERROR
     # Memory ceiling by code: _by_status runs before _by_error_code, so a

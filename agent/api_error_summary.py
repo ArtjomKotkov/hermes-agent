@@ -74,11 +74,25 @@ def _http_prefix(error: Exception) -> str:
     return f"HTTP {status_code}: " if status_code else ""
 
 
+def named_agent_error_description(agent: Any, error: Any) -> Optional[str]:
+    """Display-only description; never pass it back to classification or recovery.
+
+    A gateway can reflect even a partial instruction in any free-form error field.
+    Do not try to find and replace the protected role in the returned text.
+    """
+    if not isinstance(getattr(agent, "_named_agent_system_block", None), str):
+        return None
+    status = getattr(error, "status_code", None)
+    prefix = f"HTTP {status}: " if type(status) is int and 100 <= status <= 599 else ""
+    return f"{prefix}Provider error details withheld for a named agent."
+
+
 class _BindsAgentProvider:
     """Static-style method that also receives ``provider=<agent.provider>`` when called on an agent.
 
     Class access (``ApiErrorSummaryMixin._summarize_api_error(err)``) returns the plain function, and
     callers keep the one-argument call shape, so one-argument stubs set on an instance still work.
+    Named agents use a description that cannot contain reflected request content.
     """
 
     def __init__(self, func):
@@ -87,6 +101,8 @@ class _BindsAgentProvider:
     def __get__(self, obj, objtype=None):
         if obj is None:
             return self._func
+        if isinstance(getattr(obj, "_named_agent_system_block", None), str):
+            return functools.partial(named_agent_error_description, obj)
         return functools.partial(self._func, provider=getattr(obj, "provider", None))
 
 

@@ -220,8 +220,12 @@ def worker_route(policy, construct):
     if (api_mode == 'chat_completions' and runtime.get('provider') != 'custom'
             and not (frozen.get('model') or {}).get('api_mode')):
         api_mode = None
-    return {'api_key': construct['api_key'] or runtime.get('api_key'), 'base_url': runtime.get('base_url'),
-            'api_mode': api_mode}
+    from gateway.session_local_route import declared_launch_provider
+    result = {'api_key': construct['api_key'] or runtime.get('api_key'), 'base_url': runtime.get('base_url'),
+              'api_mode': api_mode}
+    if declared := declared_launch_provider(frozen, model, runtime):
+        result['delegate_declared_provider'] = declared
+    return result
 
 
 def checkpoint_agent_kwargs(config):

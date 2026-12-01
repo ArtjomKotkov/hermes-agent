@@ -20,6 +20,7 @@ from pydantic import Field
 from .base import JsonValue, Payload, WireEnum
 from .common import MessageReaction, PlanGauge, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
 from .config_free_tier_control import FreeTierChallengePayload, SessionControlSnapshot
+from .profiles_vault_complete_foreign_subagents import NamedAgentIdentity
 from .registry import event
 
 
@@ -647,6 +648,7 @@ class SubagentEventPayload(Payload):
     delegation_id: str | None = None
     depth: int | None = None
     model: str | None = None
+    agent_definition: NamedAgentIdentity | None = None
     tool_count: int | None = None
     toolsets: list[str] | None = None
     input_tokens: int | None = None

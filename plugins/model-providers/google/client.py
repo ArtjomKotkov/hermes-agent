@@ -142,7 +142,8 @@ class GeminiClient(GeminiNativeClient):
                     raise GeminiAPIError(f"Gemini streaming request failed: {dropped}", code="gemini_stream_error") from dropped
                 return
             if not state.hop_done:
-                logger.warning("Gemini stream dropped (%s); resuming from its last checkpoint", dropped or "ended early")
+                logger.warning("Gemini stream dropped (%s); resuming from its last checkpoint",
+                               type(dropped).__name__ if dropped is not None else "ended early")
                 state.close_dropped_hop()
             body = {**wire.continuation_request(request, *resume), "stream": True}
             sends += 1
