@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 
-def _scripted_stream_client(monkeypatch, streams):
+def _scripted_stream_client(monkeypatch, streams, drop_message="peer closed connection without sending complete message body"):
     """A GeminiNativeClient whose Nth stream yields ``streams[N]``: event dicts, then httpx drops on ``"DROP"``."""
     from plugins.model_providers.google.native_adapter import GeminiNativeClient
 
@@ -30,7 +30,7 @@ def _scripted_stream_client(monkeypatch, streams):
         def iter_text(self):
             for item in self._script:
                 if item == "DROP":
-                    raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+                    raise httpx.RemoteProtocolError(drop_message)
                 yield f"data: {json.dumps(item)}\n\n"
 
     class DummyHTTP:
@@ -52,16 +52,19 @@ def _ld_event(text, token=None, finish=None):
     return {"candidates": [{**cand, **({"continuationToken": token} if token else {}), **({"finishReason": finish} if finish else {})}]}
 
 
-def test_dropped_long_decode_stream_resumes_from_its_last_checkpoint(monkeypatch):
+def test_dropped_long_decode_stream_resumes_from_its_last_checkpoint(monkeypatch, caplog):
     """Past 32K a stream checkpoints every ~5K tokens (the token rides the event whose text it commits).
     A drop after a checkpoint resends the SAME request plus that token: no restart, no duplicated text."""
     streams = [[_ld_event("1\n"), _ld_event("2\n", token="ckpt-2"), "DROP"], [_ld_event("3\n", finish="STOP")]]
-    client, kwargs, sent = _scripted_stream_client(monkeypatch, streams)
+    reflected = "Synthetic role text reflected by a broken stream"
+    client, kwargs, sent = _scripted_stream_client(monkeypatch, streams, drop_message=reflected)
 
     chunks = list(client.chat.completions.create(**kwargs))
     assert sent[1] == {**sent[0], "continuationToken": "ckpt-2"}
     assert "".join(c.choices[0].delta.content or "" for c in chunks) == "1\n2\n3\n"
     assert [c.choices[0].finish_reason for c in chunks if c.choices[0].finish_reason] == ["stop"]
+    assert "resuming from its last checkpoint" in caplog.text
+    assert reflected not in caplog.text
 
 
 @pytest.mark.parametrize("streams, requests", [

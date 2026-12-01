@@ -13,6 +13,8 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
+from agent.api_error_summary import named_agent_error_description
+
 logger = logging.getLogger(__name__)
 
 # Lowercased upstream headers captured per attempt for post-hoc analysis.
@@ -76,7 +78,7 @@ def flatten_exception_chain(error: BaseException) -> str:
     return " <- ".join(render(e) for e in seen) if seen else type(error).__name__
 
 
-def _diag_fields(diag: Optional[dict[str, Any]]) -> tuple:
+def _diag_fields(diag: Optional[dict[str, Any]], *, private: bool = False) -> tuple:
     """(http_status, bytes, chunks, elapsed, ttfb, serving_provider, finish_reason_seen, upstream)
     for the retry log line; ``-`` when unknown."""
     _bytes = _chunks = 0
@@ -94,11 +96,11 @@ def _diag_fields(diag: Optional[dict[str, Any]]) -> tuple:
             if _first is not None:
                 _ttfb = f"{max(0.0, float(_first) - _started):.2f}s"
             headers = diag.get("headers") or {}
-            if isinstance(headers, dict) and headers:
+            if not private and isinstance(headers, dict) and headers:
                 _headers_repr = " ".join(f"{k}={v}" for k, v in headers.items())
             if diag.get("http_status") is not None:
                 _http_status = str(diag.get("http_status"))
-            if diag.get("serving_provider"):
+            if not private and diag.get("serving_provider"):
                 _serving_provider = str(diag["serving_provider"])
             _finish_reason_seen = bool(diag.get("finish_reason_seen"))
         except Exception:
@@ -118,14 +120,15 @@ def log_stream_retry(
     per request and report it only in the chunk body), so a drop can be attributed to a provider even when
     the response carried no ``x-openrouter-provider`` header."""
     try:
+        private_description = named_agent_error_description(agent, error)
         try:
-            _summary = agent._summarize_api_error(error)
+            _summary = private_description or agent._summarize_api_error(error)
         except Exception:
             _summary = str(error)
         if _summary and len(_summary) > 240:
             _summary = _summary[:240] + "…"
         try:
-            _chain = flatten_exception_chain(error)
+            _chain = type(error).__name__ if private_description else flatten_exception_chain(error)
         except Exception:
             _chain = type(error).__name__
 
@@ -136,7 +139,7 @@ def log_stream_retry(
             kind, attempt, max_attempts,
             getattr(agent, "_subagent_id", None) or "-", getattr(agent, "_delegate_depth", 0),
             agent.provider or "-", agent.base_url or "-",
-            type(error).__name__, _summary, _chain, *_diag_fields(diag),
+            type(error).__name__, _summary, _chain, *_diag_fields(diag, private=private_description is not None),
             extra={"mid_tool_call": mid_tool_call},
         )
     except Exception:

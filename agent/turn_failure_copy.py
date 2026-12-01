@@ -175,6 +175,27 @@ def invalid_response_failure_reason(response: Any) -> str:
         return "invalid_response"
 
 
+def invalid_response_hint(code: Optional[int], api_duration: float) -> str:
+    """Human-readable hint from the provider error code and response time."""
+    if code == 524:
+        return f"upstream provider timed out (Cloudflare 524, {api_duration:.0f}s)"
+    if code == 504:
+        return f"upstream gateway timeout (504, {api_duration:.0f}s)"
+    if code == 429:
+        return "rate limited by upstream provider (429)"
+    if code in {500, 502}:
+        return f"upstream server error ({code}, {api_duration:.0f}s)"
+    if code in {503, 529}:
+        return f"upstream provider overloaded ({code})"
+    if code is not None:
+        return f"upstream error (code {code}, {api_duration:.0f}s)"
+    if api_duration < 10:
+        return f"fast response ({api_duration:.1f}s) — likely rate limited"
+    if api_duration > 60:
+        return f"slow response ({api_duration:.0f}s) — likely upstream timeout"
+    return f"response time {api_duration:.1f}s"
+
+
 def exit_reason_failure(turn_exit_reason: Any) -> Optional[ExitFailure]:
     """:class:`ExitFailure` for a loop exit that carries a failure verdict, else None."""
     reason = str(turn_exit_reason or "")

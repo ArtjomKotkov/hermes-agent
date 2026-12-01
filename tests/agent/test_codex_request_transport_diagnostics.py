@@ -69,6 +69,43 @@ def test_transport_failure_logs_exact_request_bytes_and_class_chain(caplog):
     assert "example.invalid" not in message
 
 
+@pytest.mark.parametrize("named", [False, True], ids=["ordinary", "named"])
+def test_codex_diagnostics_hide_reflections_in_retry_and_terminal_error(caplog, named):
+    role = "Private synthetic Codex role"
+    route = {"model": "gpt-5.6-sol", "provider": "openai-codex", "base_url": "https://example.invalid/v1",
+             "api_mode": "codex_responses"}
+    attempt = 0
+
+    def create(**_kwargs):
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            raise httpx.ConnectError(f"Retry fixture: {role}")
+        return iter([SimpleNamespace(type="response.failed", response=SimpleNamespace(
+            id="resp_fixture", status="failed", output=[], usage=None,
+            incomplete_details={"reason": role}, error={"message": role},
+        ))])
+
+    agent = SimpleNamespace(
+        **route, _interrupt_requested=False, _current_api_request_id="request-id", _fallback_index=0,
+        is_subagent=named, session_id="", _client_log_context=lambda: "fixture", _touch_activity=lambda _msg: None,
+        _fire_stream_delta=lambda _text: None, _fire_reasoning_delta=lambda _text: None,
+        _fire_streamed_codex_commentary=lambda _text: None,
+        _claim_stream_writer=lambda: 1, _stream_writer_is_current=lambda _token: True,
+    )
+    if named:
+        agent._named_agent_system_block = role
+        agent._named_verified_context = (tuple(route.values()), 131072)
+        agent.context_compressor = SimpleNamespace(**route, context_length=131072)
+    client = SimpleNamespace(responses=SimpleNamespace(create=create))
+    with caplog.at_level(logging.DEBUG, logger="agent.codex_runtime"):
+        final = run_codex_stream(agent, {"model": route["model"], "instructions": role}, client=client)
+    assert final is not None
+    assert attempt == 2 and final.status == "failed"
+    assert final.error["message"] == role  # Recovery still receives the original.
+    assert (role in caplog.text) is not named
+
+
 def _zero_event_then_completed_client(seen_inputs: list):
     """``responses.create`` that dies before any stream event on the first call and completes on
     the second; records the ``input`` list each physical attempt was given."""
@@ -118,7 +155,7 @@ def test_zero_event_retry_prunes_oversized_tool_output_and_logs_size_delta(monke
     assert second < first // 10
     retried_output = seen[1][2]["output"]
     assert PERSISTED_OUTPUT_TAG in retried_output and len(retried_output) < 10_000
-    assert Path(tmp_path, "cache", "spillover", "call_browser.txt").read_text() == "x" * 760_396
+    assert Path(tmp_path, "cache", "spillover", "call_browser.txt").read_text(encoding="utf-8-sig") == "x" * 760_396
     assert seen[0][2]["output"] == "x" * 760_396  # the caller's kwargs are not mutated
     prune_logs = [r.message for r in caplog.records if "zero-event" in r.message]
     assert len(prune_logs) == 1 and "attempt 1/2" in prune_logs[0]

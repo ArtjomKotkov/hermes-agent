@@ -35,6 +35,22 @@ def _owner(home, monkeypatch, config):
     return store, runner, authority, AuthorityConnection(authority, object(), {'user_id': 'human'})
 
 
+@pytest.mark.asyncio
+async def test_null_openrouter_alias_matches_an_omitted_field(tmp_path, monkeypatch):
+    store, _, _, owner = _owner(tmp_path / 'home', monkeypatch, {'model': {'default': 'm'}})
+    try:
+        params = dict(request_id='same', source='cli', cwd=str(tmp_path), model='m', toolsets=[])
+        async def create(**extra):
+            return await owner.dispatch({'id': 'create', 'method': 'session.create', 'params': {**params, **extra}})
+        first = await create(openrouter_alias=None)
+        assert 'result' in first, first
+        retry = await create()
+        assert retry['result']['session_id'] == first['result']['session_id']
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
 async def _create(owner, authority, request_id, cwd, **extra):
     from gateway.session_policy import policy_for_source
     response = await owner.dispatch({'id': request_id, 'method': 'session.create', 'params': dict(

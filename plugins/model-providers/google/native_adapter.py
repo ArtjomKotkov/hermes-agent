@@ -624,7 +624,8 @@ def _parse_sse_line(line: str) -> Any:
     try:
         payload = json.loads(data)
     except json.JSONDecodeError:
-        logger.debug("Non-JSON Gemini SSE line: %s", data[:200])
+        # Broken frames may echo request content. Size is enough to identify a malformed frame.
+        logger.debug("Non-JSON Gemini SSE line (%d characters)", len(data))
         return None
     return payload if isinstance(payload, dict) else None
 
@@ -893,7 +894,7 @@ class GeminiNativeClient:
             except httpx.HTTPError as exc:
                 if not resume or sends >= _MAX_TOKEN_SENDS:  # nothing committed to resume from: retry from the start
                     raise GeminiAPIError(f"Gemini streaming request failed: {exc}", code="gemini_stream_error") from exc
-                logger.warning("Gemini stream dropped (%s); resuming from its last checkpoint", exc)
+                logger.warning("Gemini stream dropped (%s); resuming from its last checkpoint", type(exc).__name__)
             if not resume or sends >= _MAX_TOKEN_SENDS:
                 return
             body, sends = {**request, "continuationToken": resume}, sends + 1

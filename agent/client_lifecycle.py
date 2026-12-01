@@ -489,13 +489,14 @@ class ClientLifecycleMixin:
         self._abort_request_slot_client(_OPENAI_SLOT, client, reason=reason)
 
     def _request_anthropic_client_key(self) -> tuple:
-        """Cache key over everything forcing a fresh client: credential, base URL/region, timeout, 1M-beta flag."""
+        """Cache key over route, credential, timeout, and per-client policy."""
         if getattr(self, "provider", None) == "bedrock":
             return ("bedrock", getattr(self, "_bedrock_region", "us-east-1") or "us-east-1",
                     get_provider_request_timeout(self.provider, self.model))
         return (
             "direct", self._anthropic_api_key, getattr(self, "_anthropic_base_url", None),
             get_provider_request_timeout(self.provider, self.model), bool(getattr(self, "_oauth_1m_beta_disabled", False)),
+            isinstance(getattr(self, "_named_agent_system_block", None), str),
         )
 
     def _build_direct_anthropic_client(self, token: str, base_url: Any) -> Any:
@@ -512,7 +513,9 @@ class ClientLifecycleMixin:
         from agent.anthropic_adapter import build_anthropic_bedrock_client, build_anthropic_client
         if key[0] == "bedrock":
             return build_anthropic_bedrock_client(key[1], timeout=key[2])
-        return build_anthropic_client(key[1], key[2], timeout=key[3], drop_context_1m_beta=key[4])
+        _, token, base_url, timeout, drop_1m_beta, private = key
+        policy = {"disable_redirects": True} if private else {}
+        return build_anthropic_client(token, base_url, timeout=timeout, drop_context_1m_beta=drop_1m_beta, **policy)
 
     def _create_request_anthropic_client(self, *, reason: str) -> Any:
         """Build (or reuse) a request-local Anthropic client for one in-flight call.
@@ -1015,13 +1018,14 @@ class ClientLifecycleMixin:
         if client is None and self.api_mode == "anthropic_messages":
             self._try_refresh_anthropic_client_credentials()
         # Strips Responses-only kwargs that leak in under an api_mode-flip race.
-        from agent.anthropic_adapter import create_anthropic_message
+        from agent.anthropic_adapter import anthropic_request_log_scope, create_anthropic_message
         # on_response: rate-limit + credits state live in response headers, which the parsed Message drops.
-        return create_anthropic_message(
-            client or self._anthropic_client, api_kwargs, log_prefix=getattr(self, "log_prefix", ""),
-            prefer_stream=not bool(getattr(self, "_disable_streaming", False)),
-            on_response=self._capture_anthropic_response_headers,
-        )
+        with anthropic_request_log_scope(self):
+            return create_anthropic_message(
+                client or self._anthropic_client, api_kwargs, log_prefix=getattr(self, "log_prefix", ""),
+                prefer_stream=not bool(getattr(self, "_disable_streaming", False)),
+                on_response=self._capture_anthropic_response_headers,
+            )
 
     def _rebuild_anthropic_client(self) -> None:
         """Rebuild the Anthropic client after an interrupt/stale call (Bedrock SDK for bedrock; honors 1M-beta flag)."""

@@ -11,7 +11,7 @@ method = _registry.method
 
 _SUBAGENT_SNAPSHOT_FIELDS = (
     "subagent_id", "parent_id", "depth", "goal", "delegation_id", "model",
-    "started_at", "status", "tool_count", "last_tool", "accepting_steer",
+    "started_at", "status", "tool_count", "last_tool", "accepting_steer", "agent_definition",
 )
 _SUBAGENT_TAIL_BYTES = 16384
 
@@ -62,6 +62,40 @@ def _(rid, params):
                        "child_session_id": _child_session_id(r)} for r in live],
         "delegations": _failed_delegations(session_id, owner),
     })
+
+
+def _named_agent_catalog_rpc(rid, params, read_one):
+    from pathlib import Path
+
+    from agent.named_agents import AgentDefinitionError, agent_catalog, resolve_agent
+    from tools.terminal_scope import terminal_env
+
+    transport, owner = _current_session_steer_authority(_str_param(params, "session_id"))
+    if transport is None or owner is None:
+        return _err(rid, 4001, "session not found or not owned by this transport")
+    with _session_profile_runtime_scope(owner):
+        cwd = owner.get("cwd")
+        local = terminal_env("TERMINAL_ENV", "local").strip().lower() == "local"
+        scope = {"cwd": Path(cwd) if cwd else None, "include_project": local and bool(cwd)}
+        if read_one:
+            try:
+                entry = resolve_agent(params["name"], **scope)
+            except AgentDefinitionError as exc:
+                return _err(rid, 4000, str(exc))
+            return _ok(rid, {**entry.summary(), "raw": entry.raw})
+        catalog = agent_catalog(**scope)
+        return _ok(rid, {"definitions": [entry.summary() for entry in catalog.entries],
+                         "issues": [{"path": str(issue.path), "message": issue.message} for issue in catalog.issues]})
+
+
+@method("subagent.definitions.list")
+def _(rid, params):
+    return _named_agent_catalog_rpc(rid, params, False)
+
+
+@method("subagent.definitions.show")
+def _(rid, params):
+    return _named_agent_catalog_rpc(rid, params, True)
 
 
 def _child_session_id(record):

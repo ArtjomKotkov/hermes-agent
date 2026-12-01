@@ -17,6 +17,8 @@ import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agent.named_agents import AgentDefinition, AgentDefinitionError, resolve_agent
+from hermes_constants import get_hermes_home
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -26,7 +28,7 @@ logger = logging.getLogger(__name__)
 # ``tools.delegate_tool_config``. Mutable flag globals live only in their owning module.
 from tools import delegate_tool_config
 from tools.delegate_tool_child_run import (
-    _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
+    _ChildRun, _attach_child, _build_child_goal_message, _close_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
     _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
 )
 from tools.delegate_tool_config import (
@@ -240,6 +242,8 @@ def _build_child_agent(
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
     expect_endpoint: Optional[tuple] = None,  # endpoint_identity it first ran on; a different one refuses
+    definition: Optional[AgentDefinition] = None,
+    defer_spawn: bool = False,
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
     inheritance so children can run on a different provider:model pair. ``profile_home`` builds (and later runs,
@@ -269,6 +273,11 @@ def _build_child_agent(
         workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
     )
+    role_block = None
+    if definition is not None:
+        role_block = (f"Named agent instructions ({definition.name}):\n"
+                      f"{definition.instructions}\nEnd of named agent instructions.")
+        child_prompt += "\n\n" + role_block
     parent_api_key = getattr(parent_agent, "api_key", None)
     if (not parent_api_key) and hasattr(parent_agent, "_client_kwargs"):
         parent_api_key = parent_agent._client_kwargs.get("api_key")
@@ -289,6 +298,19 @@ def _build_child_agent(
             override_acp_args=override_acp_args,
             routing_cfg=routing_cfg, override_reasoning_effort=override_reasoning_effort,
         )
+        inherits_endpoint = not (override_provider or override_base_url or override_acp_command)
+        declared_provider = (routing_cfg or {}).get("provider")
+        if inherits_endpoint:
+            from agent.named_agent_request import declared_provider_for_route
+
+            declared_provider = declared_provider_for_route(parent_agent) or rt.get("requested_provider")
+        if definition is not None:
+            from agent.named_agent_request import require_primary_query_free, require_system_route
+
+            require_system_route(rt.get("provider"), rt.get("base_url"), rt.get("api_mode"), rt.get("acp_command"))
+            if inherits_endpoint:
+                # The ordinary inherited endpoint/key pair omits SDK query defaults.
+                require_primary_query_free(parent_agent)
         # An inherited route re-resolves from the parent, which may have switched provider since: its transcript
         # must not continue on another backend (or send another provider's key to its endpoint).
         if expect_endpoint is not None and endpoint_identity(rt["provider"], rt["base_url"]) != tuple(expect_endpoint):
@@ -320,6 +342,9 @@ def _build_child_agent(
                     **rt, max_iterations=max_iterations, prefill_messages=getattr(parent_agent, "prefill_messages", None),
                     enabled_toolsets=child_toolsets, disabled_toolsets=child_disabled_toolsets, quiet_mode=True,
                     ephemeral_system_prompt=child_prompt, log_prefix=f"[subagent-{task_index}]", platform="subagent",
+                    named_agent_system_block=role_block,
+                    # An explicit key can flatten the declared route into the generic runtime.
+                    delegate_declared_provider=declared_provider if isinstance(declared_provider, str) else None,
                     side_agent=True,
                     skip_context_files=True, skip_memory=not child_checkpoint_required,
                     memory_agent_context="subagent", clarify_callback=None,
@@ -354,7 +379,6 @@ def _build_child_agent(
     _apply_child_cache_ttl(child)
     if child_session_db is not None:
         child._owns_session_db = True  # released by the child's close(), never by the parent
-    _reserve_child_transcript(child)
     # Ownership transfer for the dedicated handle: the child's close() must release it (nothing else holds a
     # reference), and no parent teardown can close it out from under a background child (#81267).
     child_session_ref["session_id"] = getattr(child, "session_id", "") or ""
@@ -386,22 +410,29 @@ def _build_child_agent(
         "goal": goal, "context": context, "toolsets": list(child_toolsets),
         "endpoint": endpoint_identity(rt["provider"], rt["base_url"]),  # a digest: the URL may carry a key
     }
+    if definition is not None:
+        child._delegate_resume["agent_definition"] = definition.identity()
     if child_pool is not None:
         child._credential_pool = child_pool
 
-    _attach_child(parent_agent, child)  # interrupt propagation
-    # spawn_requested now — the child may queue for seconds when the pool is
-    # saturated — then the subagent_start lifecycle hook.
-    _safe_progress(child_progress_cb, "subagent.spawn_requested", preview=goal)
+    if not defer_spawn:
+        _reserve_child_transcript(child)
+        _attach_child(parent_agent, child)  # interrupt propagation
+        _announce_child_spawn(parent_agent, goal, child)
+    return child
+
+
+def _announce_child_spawn(parent_agent, goal, child):
+    _safe_progress(getattr(child, "tool_progress_callback", None), "subagent.spawn_requested", preview=goal)
     with _quiet("subagent_start hook invocation failed", exc_info=True):
         from hermes_cli.lifecycle import invoke_hook as _invoke_hook
         _invoke_hook(
-            "subagent_start", parent_session_id=parent_sid,
-            parent_turn_id=getattr(parent_agent, "_current_turn_id", "") or "", parent_subagent_id=parent_subagent_id,
-            child_session_id=getattr(child, "session_id", None), child_subagent_id=subagent_id,
-            child_role=effective_role, child_goal=goal,
+            "subagent_start", parent_session_id=getattr(parent_agent, "session_id", None),
+            parent_turn_id=getattr(parent_agent, "_current_turn_id", "") or "",
+            parent_subagent_id=getattr(parent_agent, "_subagent_id", None),
+            child_session_id=getattr(child, "session_id", None), child_subagent_id=getattr(child, "_subagent_id", None),
+            child_role=getattr(child, "_delegate_role", "leaf"), child_goal=goal,
         )
-    return child
 
 def _run_single_child(
     task_index: int, goal: str, child=None, parent_agent=None, *, owner_session_id: Optional[str] = None,
@@ -443,7 +474,8 @@ def _run_single_child(
     _child_close_deferred = False
     try:
         heartbeat.start()
-        _safe_progress(child_progress_cb, "subagent.start", preview=goal)
+        from tools.delegate_tool_child_run import _shown_agent_definition
+        _safe_progress(child_progress_cb, "subagent.start", preview=goal, **_shown_agent_definition(child))
         run.seed_workspace()
         if isinstance(cancelled := getattr(child, "_delegate_auto_cancelled", None), str):  # the parent's stop won
             run.worktree_info = None  # still the parent's to keep or release; finalizing it here could prune it
@@ -503,17 +535,35 @@ def _route_overrides(route: Any) -> dict[str, Any]:
     }
 
 
+def resolve_child_definition(parent_agent, name, *, identity=None):
+    from agent.runtime_cwd import resolve_agent_cwd
+    from tools.terminal_scope import terminal_env
+
+    home = _parent_live_home(parent_agent) or get_hermes_home()
+    # A remote terminal's cwd is not a pathname on the Hermes host.
+    local = terminal_env("TERMINAL_ENV", "local").strip().lower() == "local"
+    definition = resolve_agent(name, home=home, cwd=Path(resolve_agent_cwd()) if local else None,
+                               include_project=local)
+    if identity is not None and definition.identity() != identity:
+        raise AgentDefinitionError(f"Agent '{definition.name}' changed since launch; start a new task instead.")
+    return definition
+
+
 def _build_children(
     task_list: list[dict[str, Any]], task_schemas: list[Optional[dict[str, Any]]], routes: list[Any], *,
     top_role: str, max_iterations: int, parent_agent,
-    live_deleg_id: Optional[str], live_writers: list, task_images: Optional[list[Optional[list[str]]]] = None,
+    task_images: Optional[list[Optional[list[str]]]] = None,
     rebuild: Optional[list[dict[str, Any]]] = None,
+    definitions: Optional[list[Optional[AgentDefinition]]] = None,
+    continuation: Optional[tuple[str, list[dict[str, Any]]]] = None,
 ) -> tuple[list[tuple], Optional[str]]:
     """Build every child on the main thread (construction is not thread-safe), each on its task's route;
     ``(children, None)`` or ``([], error)`` on an explicit-pin preflight failure. ``rebuild`` (action='continue')
     gives per-task builder kwargs (toolsets, model, subagent_id, session_id) that replace the spawn defaults."""
-    from tools.delegation_live_log import wrap_progress_callback
     from tools.delegation_output_schema import append_output_contract
+    from tools.delegate_tool_progress import child_task_message
+    from agent.named_agent_request import NamedAgentRequestError, check_initial_request
+
     children = []
     for i, t in enumerate(task_list):
         route = routes[i]
@@ -523,20 +573,38 @@ def _build_children(
         _child_context = t.get("context")
         if _task_schema is not None:
             _child_context = append_output_contract(_child_context, _task_schema)
+        definition = definitions[i] if definitions else None
+        _t_images = task_images[i] if task_images and i < len(task_images) else None
         try:
+            if definition is not None and route.profile_home is not None:
+                home = _parent_live_home(parent_agent) or get_hermes_home()
+                if route.profile_home.resolve() != home.resolve():
+                    raise AgentDefinitionError("Named agent definitions cannot be sent to another Hermes profile.")
             child = _build_child_preserving_parent_tools(
                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
+                defer_spawn=True,
                 **_route_overrides(route),
+                **({"definition": definition} if definition is not None else {}),
                 # A spawn always inherits the parent's toolsets; a continued child keeps its own.
                 **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
             )
-        except ValueError as exc:
-            # An owner refusal can land mid-batch: the siblings built so far hold reservations.
+            children.append((i, t, child))
+            if definition is not None:
+                from tools.delegate_tool_routes import child_profile_scope
+                with child_profile_scope(child):
+                    text, history = continuation or (child_task_message(t["goal"], _child_context), None)
+                    content = _build_child_goal_message(text, _t_images, child) if _t_images else text
+                    check_initial_request(child, content, history)
+        except BaseException as exc:
             for _, _, built in children:
-                _detach_child(parent_agent, built)
+                # An unstarted continuation may point at an existing transcript.
+                built._end_session_on_close = False
                 _close_child(built, "Failed to close child after a refused sibling")
-            return [], str(exc)
+            if not isinstance(exc, ValueError):
+                raise
+            error = f"Agent '{definition.name}': {exc}" if definition and isinstance(exc, NamedAgentRequestError) else str(exc)
+            return [], error
         pin_child_service_tier(child, route.creds)
         if isinstance(getattr(child, "_delegate_resume", None), dict):
             child._delegate_resume["route"] = route
@@ -544,25 +612,49 @@ def _build_children(
             with _quiet("Could not attach output schema to child %d", i):
                 child._delegate_output_schema = _task_schema
         # Validated per-task images; absent on image-less tasks, which keep the text-only goal turn.
-        _t_images = task_images[i] if task_images and i < len(task_images) else None
         if _t_images:
             with _quiet("Could not attach images to child %d", i):
                 child._delegate_images = _t_images
-        # Tee progress events into the live transcript (wrapper keeps the
-        # _flush contract and swallows writer failures).
+        if route.report() is not None:
+            child._delegate_route = route.report()
+    _reserve_batch_transcripts(children)
+    for _, _, child in children:
+        _attach_child(parent_agent, child)
+    return children, None
+
+
+def _reserve_batch_transcripts(children):
+    # Reserve local transcripts after batch-wide preflight, but before publishing
+    # any IDs. Managed workers already hold owner-issued IDs from construction.
+    for index, (_, _, child) in enumerate(children):
+        try:
+            _reserve_child_transcript(child)
+        except BaseException:
+            # The failed reservation closes its own child. Close the other handles
+            # too, without ending any transcript we have not reserved for this run.
+            for _, _, sibling in children[index + 1:]:
+                sibling._end_session_on_close = False
+                _close_child(sibling, "Failed to close unreserved child")
+            for _, _, sibling in children[:index]:
+                _close_child(sibling, "Failed to close reserved child")
+            raise
+
+
+def _publish_children(children, tasks, parent_agent, live_deleg_id, live_writers):
+    """No transcript or progress event describes a refused preflight as a started run."""
+    from tools.delegation_live_log import wrap_progress_callback
+
+    for i, _, child in children:
         _writer = live_writers[i] if i < len(live_writers) else None
         if _writer is not None:
             child.tool_progress_callback = wrap_progress_callback(getattr(child, "tool_progress_callback", None), _writer)
             child._live_transcript_path = str(_writer.path)
-        if route.report() is not None:
-            child._delegate_route = route.report()
         if live_deleg_id:
             child._delegation_id = live_deleg_id
             _ident_ref = getattr(child, "_progress_identity_ref", None)
             if isinstance(_ident_ref, dict):
                 _ident_ref["delegation_id"] = live_deleg_id
-        children.append((i, t, child))
-    return children, None
+        _announce_child_spawn(parent_agent, tasks[i]["goal"], child)
 
 
 def _routes_for(task_list: list[dict[str, Any]], cfg: dict[str, Any], credentials_cfg: Optional[dict[str, Any]],
@@ -573,7 +665,13 @@ def _routes_for(task_list: list[dict[str, Any]], cfg: dict[str, Any], credential
     if credentials_cfg is None:
         return resolve_task_routes(task_list, cfg, parent_agent)
     try:
-        route = route_for_config(credentials_cfg, parent_agent)
+        named = any(task.get("agent_profile") for task in task_list)
+        if named:
+            from agent.named_agent_request import require_configured_endpoint
+
+            # The explicit config owns one shared route for the whole call.
+            require_configured_endpoint(credentials_cfg.get("base_url"))
+        route = route_for_config(credentials_cfg, parent_agent, named=named)
     except ValueError as exc:
         return [], str(exc)
     return [route] * len(task_list), None
@@ -668,6 +766,18 @@ def delegate_task(
         )
     max_children = _get_max_concurrent_children()
     task_list, err = _normalize_task_list(goal, context, tasks, output_schema, top_role, max_children)
+    definitions = None
+    if not err and any("agent_profile" in task for task in task_list):
+        from agent.runtime_session_store import RuntimeSessionStore, is_worker_process
+
+        if is_worker_process() or isinstance(getattr(parent_agent, "_session_db", None), RuntimeSessionStore):
+            # A managed launch reserves its execution before it can check the assembled request.
+            return tool_error("Named agents are not supported in managed worker sessions. Use an ordinary subagent.")
+        try:
+            definitions = [resolve_child_definition(parent_agent, task["agent_profile"])
+                           if "agent_profile" in task else None for task in task_list]
+        except AgentDefinitionError as exc:
+            return tool_error(str(exc))
     if not err:
         task_schemas, err = _coerce_task_schemas(task_list, output_schema)
     if not err:
@@ -710,6 +820,14 @@ def delegate_task(
     # (with a warning — that fallback is exactly the #91996 failure mode).
     _live_home = _parent_live_home(parent_agent)
 
+    origin = _capture_origin()
+    children, err = _build_children(
+        task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
+        task_images=task_images, definitions=definitions,
+    )
+    if err:
+        return tool_error(err)
+
     from tools.delegation_live_log import create_live_transcripts
     live_deleg_id, live_writers, live_paths = create_live_transcripts(
         task_list, context, model=creds.get("model"), provider=creds.get("provider"),
@@ -718,14 +836,7 @@ def delegate_task(
     if refused:  # settled before anything runs: transcripts and manifest show the refusal (async units skip them)
         _settle_refused_transcripts(refused, live_deleg_id, live_writers, _live_home)
     _announce_batch(parent_agent, len(task_list), live_deleg_id)
-    origin = _capture_origin()
-
-    children, err = _build_children(
-        task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
-        live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images,
-    )
-    if err:
-        return tool_error(err)
+    _publish_children(children, task_list, parent_agent, live_deleg_id, live_writers)
     batch = _Batch(
         task_list, children, parent_agent, creds, context, top_role, max_children,
         live_deleg_id, live_writers, live_paths, *origin, overall_start,
@@ -880,6 +991,11 @@ DELEGATE_TASK_SCHEMA = {
                             "string",
                             "Background THIS child needs: file paths, error messages, constraints. Each child "
                             "sees only its own context — repeat shared background in every task that needs it.",
+                        ),
+                        "agent_profile": _p(
+                            "string", "Optional exact named agent from the Hermes agent catalog. "
+                            "Hermes supplies its instructions; put only task data in goal and context. "
+                            "This does not choose the model or change tool permissions.",
                         ),
                         "output_schema": _p(
                             "object",

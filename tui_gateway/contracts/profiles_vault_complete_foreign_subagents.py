@@ -669,6 +669,43 @@ method("session.foreign.import", params=SessionForeignIdParams, result=SessionFo
 # ── subagents (methods_subagents) ─────────────────────────────────────────────────────────────
 
 
+class NamedAgentIdentity(Result):
+    name: str
+    source: Literal["user", "project"]
+    path: str
+    fingerprint: str
+
+
+class NamedAgentDefinition(NamedAgentIdentity):
+    description: str
+    shadowed: bool
+    ignored_fields: list[str]
+
+
+class NamedAgentIssue(Result):
+    path: str
+    message: str
+
+
+class NamedAgentList(Result):
+    definitions: list[NamedAgentDefinition]
+    issues: list[NamedAgentIssue]
+
+
+class NamedAgentShowParams(SessionParams):
+    name: str
+
+
+class NamedAgentShow(NamedAgentDefinition):
+    raw: str
+
+
+method("subagent.definitions.list", params=SessionParams, result=NamedAgentList,
+       doc="List definitions available to this attached session without exposing instructions.")
+method("subagent.definitions.show", params=NamedAgentShowParams, result=NamedAgentShow,
+       doc="Read the exact Markdown source of one available named agent.")
+
+
 class SubagentSnapshot(Result):
     """``methods_subagents._SUBAGENT_SNAPSHOT_FIELDS`` projection of one live child record."""
 
@@ -680,6 +717,7 @@ class SubagentSnapshot(Result):
     model: str | None = None
     started_at: float | None = None
     status: SubagentStatus | None = None
+    agent_definition: NamedAgentIdentity | None = None
     tool_count: int | None = None
     last_tool: str | None = None
     accepting_steer: bool | None = None

@@ -183,6 +183,9 @@ class GatewaySessionStore:
             _check_resume_launch({**(launch or {}), "toolsets": getattr(cli, "_typed_toolsets", None),
                                   "ignore_rules": getattr(cli, "_explicit_ignore_rules", None) or None}, snapshot)
             return self._adopt(snapshot)
+        # The resolved model, endpoint and key stay exactly as chosen by this shell.
+        if getattr(cli, "_launch_openrouter_alias", False) is True:
+            launch = {**(launch or {}), "openrouter_alias": True}
         return self.create(launch)
 
     def create(self, launch=None, title=None, *, record_cwd=True):
@@ -217,6 +220,10 @@ class GatewaySessionStore:
         if title:
             params["title"] = title
         params.update(self.client_env())
+        if (launch or {}).get('openrouter_alias') is True:
+            if 'openrouter_alias' not in (self._create_parameters or ()):
+                raise GatewayClientError('This gateway cannot preserve the OpenRouter alias on this route; update the gateway.')
+            params['openrouter_alias'] = True
         params["request_id"] = uuid.uuid4().hex
         return params
 

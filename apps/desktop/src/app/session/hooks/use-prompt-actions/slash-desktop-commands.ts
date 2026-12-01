@@ -1,8 +1,11 @@
+import type { NamedAgentIdentity, NamedAgentList, NamedAgentShow } from '@hermes/shared'
+
 import { runtimeTranslations } from '@/i18n/runtime'
 import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { openCommandPalette } from '@/store/command-palette'
 import { $displayTimestamps, setDisplayTimestampsWindowOverride } from '@/store/display-timestamps'
+import { $namedAgentView } from '@/store/named-agents'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { $connection } from '@/store/session'
 import type { SessionMessage } from '@/types/hermes'
@@ -159,6 +162,7 @@ function formatRestore(result: RestoreResult | null): string {
 }
 
 interface SubagentRow {
+  agent_definition?: NamedAgentIdentity | null
   depth?: number
   goal?: string
   model?: string
@@ -189,8 +193,11 @@ function formatAgents(subagents: SubagentRow[], processes: ProcessRow[]): string
     for (const row of subagents) {
       const indent = '  '.repeat(Math.max(0, Number(row.depth ?? 1) - 1))
       const tools = row.tool_count ? ` · ${t.toolCalls(String(row.tool_count))}` : ''
+      const definition = row.agent_definition
+      const identity = definition ? ` · ${definition.name} · ${definition.source} · SHA-256 ${definition.fingerprint}` : ''
+      const model = row.model ? ` · ${row.model}` : ''
       lines.push(
-        `${indent}- [${row.status ?? t.statusRunning}] ${row.goal || row.subagent_id || t.subagentFallback}${tools}`
+        `${indent}- [${row.status ?? t.statusRunning}] ${row.goal || row.subagent_id || t.subagentFallback}${tools}${model}${identity}`
       )
     }
   }
@@ -357,6 +364,37 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
       }
 
       try {
+        const arg = ctx.arg.trim()
+
+        if (arg) {
+          const params = { session_id: out.sessionId }
+          const read = (name: string) => requestGateway<NamedAgentShow>('subagent.definitions.show', { ...params, name })
+          const show = /^show\s+(\S+)$/.exec(arg)
+
+          if (arg === 'list' || arg === 'definitions' || show) {
+            const view = { read, listing: null, selected: null }
+            $namedAgentView.set(view)
+
+            try {
+              const data = show
+                ? { selected: await read(show[1]) }
+                : { listing: await requestGateway<NamedAgentList>('subagent.definitions.list', params) }
+
+              if ($namedAgentView.get() === view) {
+                $namedAgentView.set({ ...view, ...data })
+              }
+            } catch (err) {
+              if ($namedAgentView.get() === view) {
+                $namedAgentView.set({ ...view, error: errorText(err) })
+              }
+            }
+          } else {
+            out.render('Usage: /agents [list | show <name>]')
+          }
+
+          return
+        }
+
         const [subagents, processes] = await Promise.all([
           requestGateway<{ subagents?: SubagentRow[] }>('subagent.list', { session_id: out.sessionId }),
           requestGateway<{ processes?: ProcessRow[] }>('process.list', { session_id: out.sessionId })

@@ -26,6 +26,7 @@ from typing import Any, Dict, Optional
 
 from hermes_cli.timeouts import get_provider_request_timeout, get_provider_stale_timeout
 from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
+from agent.api_error_summary import named_agent_error_description
 from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
     _extract_status_code)
@@ -761,17 +762,23 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
     so callers can register it with their abort/close machinery; bedrock / MoA
     manage their own clients. Interrupt/abort/close semantics stay in callers.
     """
+    from agent.named_agent_request import check_outbound_request
+
     if agent.api_mode == "codex_responses":
+        check_outbound_request(agent, api_kwargs)
         return agent._run_codex_stream(api_kwargs, client=make_client("codex_stream_request"),
             on_first_delta=getattr(agent, "_codex_on_first_delta", None))
     if agent.api_mode == "anthropic_messages":
         # Request-local client so the stale/interrupt watchdog aborts sockets
         # from the stranger thread while the worker owns the SDK close (#67142).
         request_client = make_client("anthropic_messages_request", kind="anthropic_messages")
+        check_outbound_request(agent, api_kwargs, client=request_client)
         return agent._anthropic_messages_create(api_kwargs, client=request_client)
     if agent.api_mode == "bedrock_converse":
+        check_outbound_request(agent, api_kwargs)
         return _bedrock_converse_call(api_kwargs, stream=False)
     if agent.provider == "moa":
+        check_outbound_request(agent, api_kwargs)
         # MoA is a virtual provider backed by the in-process MoAClient facade — never
         # rebuild a request-local client from the virtual metadata. After a client
         # replacement agent.client may be a native OpenAI client while provider stays
@@ -782,6 +789,7 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
             api_kwargs.pop("_moa_prepared_request", None)
         return agent.client.chat.completions.create(**api_kwargs)
     request_client = make_client("chat_completion_request")
+    check_outbound_request(agent, api_kwargs, client=request_client)
     # #93650: keep the bulk wire-format payload out of the SDK's GIL-holding
     # request transform. No-op unless this really is the OpenAI SDK, so the
     # MoA facade above and the suite's stand-in clients are unaffected.
@@ -2256,7 +2264,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
             messages.pop()
         raise
     except Exception as e:
-        logger.warning("Failed to get summary response: %s", e)
+        logger.warning("Failed to get summary response: %s", named_agent_error_description(agent, e) or e)
         from agent.turn_failure_copy import site_copy
         final_response = site_copy("max_iterations_no_summary", limit=agent.max_iterations)
     finally:
@@ -2502,6 +2510,9 @@ class _BedrockStream:
         return _on
 
     def _open_stream(self, next_api_kwargs: dict[str, Any]):
+        from agent.named_agent_request import check_outbound_request
+
+        check_outbound_request(self.agent, next_api_kwargs)
         return _bedrock_converse_call(dict(next_api_kwargs), stream=True, on_stream_denied=self._fall_back_to_converse)
 
     def _fall_back_to_converse(self, client, final_kwargs: dict, exc: Exception):
@@ -2876,12 +2887,15 @@ class _StreamingCall(StreamingWaitMonitor):
         return usage, finish_reason
 
     def _open_chat_stream(self, stream_kwargs: dict[str, Any]):
+        from agent.named_agent_request import check_outbound_request
+
         # Native Gemini rejects OpenAI's usage-streaming extension; so do strict endpoints that
         # already 4xx'd on it on this route (``_stream_options_unsupported``, #9705; see route_verdicts).
         if not is_native_gemini_base_url(self.agent.base_url) and not getattr(self.agent, "_stream_options_unsupported", False):
             stream_kwargs["stream_options"] = {"include_usage": True}
         request_client = self._attempt_request_client = self.clients.set_client(
             self.agent._create_request_openai_client(reason="chat_completion_stream_request", api_kwargs=stream_kwargs))
+        check_outbound_request(self.agent, stream_kwargs, client=request_client)
         self.last_chunk_time["t"] = time.time()
         self.agent._touch_activity("waiting for provider response (streaming)")
         # #93650: as above — the streaming path carries the same bulk
@@ -3334,6 +3348,9 @@ class _StreamingCall(StreamingWaitMonitor):
         def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
             final_kwargs = dict(next_api_kwargs)
             sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
+            from agent.named_agent_request import check_outbound_request
+
+            check_outbound_request(self.agent, final_kwargs, client=request_client)
             manager = request_client.messages.stream(**final_kwargs)
             _stream_context["manager"] = manager
             return normalize_stream_usage(manager.__enter__())
@@ -3535,7 +3552,8 @@ class _StreamingCall(StreamingWaitMonitor):
             # retry TRANSIENT errors (a "reconnecting" marker + duplicated
             # preamble beats a failed action; no tool has executed yet).
             if not (_partial_tool_in_flight and _is_transient and attempt < max_retries):
-                logger.warning("Streaming failed after partial delivery, not retrying: %s", e)
+                logger.warning("Streaming failed after partial delivery, not retrying: %s",
+                               named_agent_error_description(self.agent, e) or e)
                 self.result["error"] = e
                 return False
             # Marker explains the re-streamed preamble (``_emit_stream_drop`` logs the WARNING);
@@ -3567,7 +3585,8 @@ class _StreamingCall(StreamingWaitMonitor):
                 buffer_connect_exhausted_notice(self.agent, e, attempts=max_retries + 1, base_url=self.agent.base_url)
         else:
             self._maybe_disable_streaming(e)
-            logger.exception("Streaming failed before delivery: %s", e)
+            safe = named_agent_error_description(self.agent, e)
+            logger.error("Streaming failed before delivery: %s", safe or e, exc_info=safe is None)
             if self._unmask_server_error_with_nonstreaming(e):
                 return False
         # Propagate to the main retry loop (credential rotation, fallback, backoff).
@@ -3618,12 +3637,13 @@ class _StreamingCall(StreamingWaitMonitor):
             raise  # the outer handler routes user interrupts; never swallow them
         except Exception as probe_err:
             probe_status = _extract_status_code(probe_err)
+            detail = named_agent_error_description(self.agent, probe_err) or probe_err
             if probe_status is not None and probe_status < 500:
                 # The provider's REAL validation error beats the opaque 5xx.
-                logger.info("Non-streaming unmask probe surfaced the underlying error: %s", probe_err)
+                logger.info("Non-streaming unmask probe surfaced the underlying error: %s", detail)
                 self.result["error"] = probe_err
                 return True
-            logger.info("Non-streaming unmask probe failed: %s", probe_err)
+            logger.info("Non-streaming unmask probe failed: %s", detail)
             return False
         finally:
             self._stream_stale_timeout = stale_timeout
@@ -3639,7 +3659,9 @@ class _StreamingCall(StreamingWaitMonitor):
             replayed = _with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))
         except Exception as replay_err:
             # A response we cannot replay must not escape into _call()'s except block.
-            logger.exception("Non-streaming unmask probe response could not be replayed: %s", replay_err)
+            safe = named_agent_error_description(self.agent, replay_err)
+            logger.error("Non-streaming unmask probe response could not be replayed: %s", safe or replay_err,
+                         exc_info=safe is None)
             return False
         self.result["response"] = replayed
         return True
@@ -3647,10 +3669,14 @@ class _StreamingCall(StreamingWaitMonitor):
     def _call_wire(self, stream_attempt_id: int):
         if self.agent.api_mode != "anthropic_messages":
             return self._call_chat_completions(stream_attempt_id)
+        from agent.anthropic_adapter import anthropic_request_log_scope
+
         # Per-request client so the watchdog aborts its socket, not the shared one.
         request_client = self.clients.set_client(
             self.agent._create_request_anthropic_client(reason="anthropic_stream_request"), kind="anthropic_messages")
-        return self._call_anthropic(request_client)
+        # Bind before Relay captures its callback context; reads and SDK cleanup are lazy.
+        with anthropic_request_log_scope(self.agent):
+            return self._call_anthropic(request_client)
 
     def _call(self):
         _max_stream_retries = env_int("HERMES_STREAM_RETRIES", 2)
@@ -3815,6 +3841,7 @@ class _StreamingCall(StreamingWaitMonitor):
         response). A text-only death with 0 visible chars never gets here: the error
         handler reclassifies it as undelivered (#112419)."""
         _partial_text = (getattr(self.agent, "_current_streamed_assistant_text", "") or "").strip() or None
+        detail = named_agent_error_description(self.agent, error)
         _partial_names = list(self.result.get("partial_tool_names") or [])
         if _partial_names:
             # User-visible warning so the user and model both know what was attempted.
@@ -3828,14 +3855,15 @@ class _StreamingCall(StreamingWaitMonitor):
                 self._quiet(self.agent._fire_stream_delta, _warn)  # visible immediately
             logger.warning(
                 "Partial stream dropped tool call(s) %s after %s chars of text; surfaced warning to user: %s",
-                _partial_names, len(_partial_text or ""), error)
+                _partial_names, len(_partial_text or ""), detail or error)
         # Classify the error before it is swallowed into the stub: the loop reads the
         # content-filter tag and falls back; a context overflow must not be continued at all.
         _cls = None
         with contextlib.suppress(Exception):
             from agent.error_classifier import classify_api_error
             _cls = classify_api_error(
-                error, provider=str(getattr(self.agent, "provider", "") or ""), model=str(getattr(self.agent, "model", "") or ""))
+                error, provider=str(getattr(self.agent, "provider", "") or ""),
+                model=str(getattr(self.agent, "model", "") or ""), private_request=detail is not None)
         _reset_stale_streak(self.agent)  # deltas fired => provider responsive: clear the breaker
         # #106260: continuing after a context-overflow error re-sends a larger request into the
         # same overflow. Return an EMPTY stub marked terminal so the loop ends the turn instead.
@@ -3845,7 +3873,7 @@ class _StreamingCall(StreamingWaitMonitor):
             logger.warning(
                 "Partial stream ended on a context-overflow error after %s chars; "
                 "NOT seeding a continuation stub (transcript is already over budget): %s",
-                len(_partial_text or ""), error,
+                len(_partial_text or ""), detail or error,
             )
             return _build_partial_stream_stub(
                 "assistant", None, None, getattr(self.agent, "model", "unknown"), None,
@@ -3856,7 +3884,7 @@ class _StreamingCall(StreamingWaitMonitor):
             logger.warning(
                 "Partial stream delivered before error; returning length-truncated stub with %s chars of "
                 "recovered content so the loop can continue from where the stream died: %s",
-                len(_partial_text or ""), error)
+                len(_partial_text or ""), detail or error)
         _stub = _build_partial_stream_stub("assistant", _partial_text, None,
             getattr(self.agent, "model", "unknown"), None, dropped_tool_names=_partial_names,
             api_mode=getattr(self.agent, "api_mode", None))

@@ -388,7 +388,7 @@ def _credential_bundle(model, provider, base_url, api_key, api_mode, request_ove
         "request_overrides": request_overrides, **extra,
     }
 
-def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
+def _direct_endpoint_credentials(v: dict, explicit_request_overrides, *, use_selected_endpoint=False) -> dict:
     """``delegation.base_url`` branch: provider/api_mode from URL heuristics."""
     # Shared URL-based api_mode detector so Anthropic-compatible direct endpoints (/anthropic suffix: Azure AI
     # Foundry, MiniMax, Zhipu, LiteLLM) get the Messages transport instead of 404ing on chat_completions.
@@ -414,7 +414,8 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
     if v["provider"]:
         try:
             from hermes_cli.runtime_provider import resolve_runtime_provider
-            runtime = resolve_runtime_provider(requested=v["provider"], target_model=v["model"])
+            endpoint = {"explicit_base_url": v["base_url"]} if use_selected_endpoint else {}
+            runtime = resolve_runtime_provider(requested=v["provider"], target_model=v["model"], **endpoint)
             request_overrides = dict(runtime.get("request_overrides") or {}) or None
 
         except Exception as exc:
@@ -487,7 +488,7 @@ def _resolver_kept_endpoint(named: dict, configured_url: str) -> bool:
         return (url or "").rstrip("/").removesuffix("/v1")
     return sans_version(named["base_url"]) == sans_version(expected)
 
-def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
+def _resolve_delegation_credentials(cfg: dict, parent_agent, *, use_selected_endpoint=False) -> dict:
     """Child credential bundle from the ``delegation`` config section. Three branches: ``base_url`` set → direct
     endpoint (``api_key`` None means inherit the parent's key, so providers keyed outside OPENAI_API_KEY work; a
     named provider instead resolves its own key with base_url as the explicit endpoint);
@@ -513,7 +514,7 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
             if values["api_mode"]:
                 named["api_mode"] = values["api_mode"]
             return named
-        return _direct_endpoint_credentials(values, explicit_request_overrides)
+        return _direct_endpoint_credentials(values, explicit_request_overrides, use_selected_endpoint=use_selected_endpoint)
     if not values["provider"]:
         # Pure inherit; explicit request_overrides still merge OVER the parent's.
         return _credential_bundle(

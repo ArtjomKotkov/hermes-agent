@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.api_error_summary import named_agent_error_description
 from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
@@ -31,7 +32,7 @@ from agent.message_sanitization import (
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
 from agent.vision_message_prep import _provider_model_key
 from agent.turn_failure_copy import (
-    CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
+    CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, invalid_response_hint, limit_reset_copy, nonretryable_copy,
     provider_label_for, site_copy, stamp_failure,
 )
 from agent.route_verdicts import route_visit
@@ -336,9 +337,10 @@ def _print_nous_401_diagnostics(agent: Any, api_error: Exception) -> None:
     from hermes_constants import display_hermes_home
     _body_text = ""
     try:
-        _body = getattr(api_error, "body", None) or getattr(api_error, "response", None)
-        if _body is not None:
-            _body_text = str(_body)[:200]
+        if named_agent_error_description(agent, api_error) is None:
+            _body = getattr(api_error, "body", None) or getattr(api_error, "response", None)
+            if _body is not None:
+                _body_text = str(_body)[:200]
     except Exception:
         pass
     _plines(agent, "🔐 Nous 401 — Portal authentication failed.")
@@ -1059,7 +1061,9 @@ def nonretryable_client_error_result(
     # collapsed here or they leak verbatim via the ``error`` field.
     from gateway.warning_notifications import TerminalFailureText  # the chat filter drops its copy
     _nonretryable_summary = agent._summarize_api_error(api_error)
-    if classified.reason == FailoverReason.guardrail_blocked and (_matched := _guardrail_matched_patterns(api_error)):
+    private_description = named_agent_error_description(agent, api_error)
+    if (private_description is None and classified.reason == FailoverReason.guardrail_blocked
+            and (_matched := _guardrail_matched_patterns(api_error))):
         # The summary keeps only error.message; the pattern names are what the user allowlists.
         _nonretryable_summary = f"{_nonretryable_summary} (matched patterns: {_matched})"
     _plabel = provider_label_for(provider)
@@ -1133,7 +1137,7 @@ def nonretryable_client_error_result(
             "      • Self-signed local endpoint (llama.cpp, LM Studio, vLLM)? Use http://",
             "        for localhost, or add the server's cert to your trust store.",
         )
-    logger.error("%sNon-retryable client error: %s", agent.log_prefix, api_error)
+    logger.error("%sNon-retryable client error: %s", agent.log_prefix, private_description or api_error)
     if classified.reason == FailoverReason.content_policy_blocked:
         # Safety refusal that arrived as an exception (400 / APIError) rather than an HTTP-200
         # finish_reason. Treat it exactly like the HTTP-200 refusal handler: do NOT persist the
@@ -1380,7 +1384,7 @@ def log_api_error_attempt(
             f"   🔌 {error_type}{_status_code_str}  Provider: {_provider}  Model: {_model}",
             f"   🌐 Endpoint: {_base}",
         )
-        if status_code and status_code < 500:
+        if status_code and status_code < 500 and named_agent_error_description(agent, api_error) is None:
             _err_body = getattr(api_error, "body", None)
             _err_body_str = str(_err_body)[:300] if _err_body else None
             if _err_body_str:
@@ -1547,7 +1551,7 @@ def compute_error_backoff(
     logger.warning(
         "Retrying API call in %ss (attempt %s/%s) %s policy=%s error=%s",
         wait_time, retry_count, max_retries, agent._client_log_context(),
-        _backoff_policy or "default", api_error,
+        _backoff_policy or "default", named_agent_error_description(agent, api_error) or api_error,
     )
     return wait_time
 
@@ -1578,10 +1582,11 @@ def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]
     if response is None:
         return True, ["response is None"]
     if agent.api_mode == "codex_responses":
+        private_description = named_agent_error_description(agent, response)
         _codex_resp_status = str(getattr(response, "status", "") or "").strip().lower()
         if _codex_resp_status in {"failed", "cancelled"}:
             _codex_error_msg = (
-                _codex_soft_failure_error(response).get("message")
+                private_description or _codex_soft_failure_error(response).get("message")
                 or f"Responses API returned status '{_codex_resp_status}'"
             )
             logger.warning(
@@ -1602,8 +1607,9 @@ def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]
         logger.warning(
             "Codex response.output is empty after stream backfill "
             "(status=%s, incomplete_details=%s, model=%s). %s",
-            getattr(response, "status", None), getattr(response, "incomplete_details", None),
-            getattr(response, "model", None),
+            None if private_description else getattr(response, "status", None),
+            private_description or getattr(response, "incomplete_details", None),
+            getattr(agent if private_description else response, "model", None),
             f"api_mode={agent.api_mode} provider={agent.provider}",
         )
         return True, ["response.output is empty"]
@@ -1627,7 +1633,10 @@ def describe_invalid_response(agent: Any, response: Any, api_duration: float) ->
     error_msg = "Unknown"
     provider_name = "Unknown"
     _has_error = bool(response and hasattr(response, 'error') and response.error)
-    if _has_error:
+    private_description = named_agent_error_description(agent, response)
+    if private_description:
+        error_msg, provider_name = private_description, str(agent.provider or "Unknown")
+    elif _has_error:
         # A typed ``ResponseError`` stringifies as its repr; show the provider's message.
         error_msg = _codex_soft_failure_error(response).get("message") or str(response.error)
         if hasattr(response.error, 'metadata') and response.error.metadata:
@@ -1636,10 +1645,11 @@ def describe_invalid_response(agent: Any, response: Any, api_duration: float) ->
         error_msg = str(response.message)
 
     # OpenRouter often returns the actual model used.
-    if provider_name == "Unknown" and response and hasattr(response, 'model') and response.model:
+    if (not private_description and provider_name == "Unknown" and response
+            and hasattr(response, 'model') and response.model):
         provider_name = f"model={response.model}"
 
-    if provider_name == "Unknown" and response:
+    if not private_description and provider_name == "Unknown" and response:
         resp_attrs = {k: str(v)[:100] for k, v in vars(response).items() if not k.startswith('_')}
         if agent.verbose_logging:
             logging.debug(f"Response attributes for invalid response: {resp_attrs}")
@@ -1655,28 +1665,7 @@ def describe_invalid_response(agent: Any, response: Any, api_duration: float) ->
             except (TypeError, ValueError):
                 pass
 
-    return error_msg, provider_name, _failure_hint_for(_resp_error_code, api_duration)
-
-
-def _failure_hint_for(code: Optional[int], api_duration: float) -> str:
-    """Human-readable hint from the provider error code and response time."""
-    if code == 524:
-        return f"upstream provider timed out (Cloudflare 524, {api_duration:.0f}s)"
-    if code == 504:
-        return f"upstream gateway timeout (504, {api_duration:.0f}s)"
-    if code == 429:
-        return "rate limited by upstream provider (429)"
-    if code in {500, 502}:
-        return f"upstream server error ({code}, {api_duration:.0f}s)"
-    if code in {503, 529}:
-        return f"upstream provider overloaded ({code})"
-    if code is not None:
-        return f"upstream error (code {code}, {api_duration:.0f}s)"
-    if api_duration < 10:
-        return f"fast response ({api_duration:.1f}s) — likely rate limited"
-    if api_duration > 60:
-        return f"slow response ({api_duration:.0f}s) — likely upstream timeout"
-    return f"response time {api_duration:.1f}s"
+    return error_msg, provider_name, invalid_response_hint(_resp_error_code, api_duration)
 
 
 @dataclass
@@ -1737,10 +1726,12 @@ def _cap_long_context_tier(agent: Any) -> int:
     return old_ctx
 
 
-def _eager_fallback_status(classified: Any, is_upstream: bool, is_transport_failure: bool) -> str:
+def _eager_fallback_status(
+    classified: Any, is_upstream: bool, is_transport_failure: bool, *, private: bool = False,
+) -> str:
     """Status line announcing an eager fallback switch."""
     if is_upstream:
-        _upstream_name = (classified.error_context or {}).get("upstream_provider", "aggregator")
+        _upstream_name = "aggregator" if private else (classified.error_context or {}).get("upstream_provider", "aggregator")
         return f"⚠️ Upstream {_upstream_name} rate-limited — switching to fallback model..."
     if classified.reason == FailoverReason.billing:
         if classified.billing_unverified:
@@ -1955,7 +1946,10 @@ def route_classified_error(
             False if _is_upstream else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
         )
         if not pool_may_recover:
-            agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))
+            agent._buffer_diagnostic_status(_eager_fallback_status(
+                classified, _is_upstream, _is_transport_failure,
+                private=named_agent_error_description(agent, api_error) is not None,
+            ))
             reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 return _fallback_break()

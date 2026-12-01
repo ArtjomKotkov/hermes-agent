@@ -402,8 +402,10 @@ def _finalize_routing(agent, api_mode, credential_pool):
 
     # Pre-warm the OpenRouter metadata cache (1h TTL) off-thread so the first pricing estimate
     # doesn't block. Process-level Event guard: an unguarded spawn leaks a thread per message.
-    if (agent.provider == "openrouter" or agent._is_openrouter_url()) and \
-            not _ra()._openrouter_prewarm_done.is_set():
+    # Named children must finish route admission before any metadata lookup; they use a pin.
+    if (not isinstance(getattr(agent, "_named_agent_system_block", None), str)
+            and (agent.provider == "openrouter" or agent._is_openrouter_url())
+            and not _ra()._openrouter_prewarm_done.is_set()):
         _ra()._openrouter_prewarm_done.set()
         threading.Thread(
             target=fetch_model_metadata, daemon=True, name="openrouter-prewarm",
@@ -1692,6 +1694,16 @@ def _resolve_context_length(agent, _agent_cfg, base_url):
         if not isinstance(_custom_providers, list):
             _custom_providers = []
 
+    if isinstance(getattr(agent, "_named_agent_system_block", None), str):
+        from agent.named_agent_request import initial_openrouter_context_pin
+
+        named_pin = initial_openrouter_context_pin(agent, _agent_cfg)
+        if named_pin is not None:
+            agent._custom_providers = _custom_providers
+            _merge_custom_provider_extra_body(agent, _custom_providers)
+            agent._config_context_length = named_pin
+            return named_pin, _custom_providers, named_pin, _model_cfg
+
     # ``model.context_length`` describes the configured default model; drop it when the
     # startup runtime (model or route) differs from that default.
     if _config_context_length is not None:
@@ -2078,6 +2090,7 @@ def init_agent(
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
     side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
     tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
+    named_agent_system_block: str | None = None, delegate_declared_provider: str | None = None,
 ):
     from agent.safe_worker_policy import safe_worker_enabled
 
@@ -2094,6 +2107,8 @@ def init_agent(
     for _name in _GATEWAY_IDENTITY_PARAMS:
         setattr(agent, f"_{_name}", _params[_name])
     agent.session_cwd = cwd or None
+    agent._named_agent_system_block = named_agent_system_block
+    agent._delegate_declared_provider = delegate_declared_provider
     # Shared iteration budget: parent creates, children inherit.
     agent.iteration_budget = iteration_budget or IterationBudget(max_iterations)
     # CLI replaces this with _cprint so raw ANSI status lines go through prompt_toolkit's
@@ -2176,6 +2191,12 @@ def init_agent(
             type(exc).__name__,
         )
         _agent_cfg = {}
+
+    if (delegate_declared_provider or _agent_cfg.get("model_aliases")
+            or isinstance(_agent_cfg.get("model"), dict) and _agent_cfg["model"].get("aliases")):
+        from agent.named_agent_request import remember_startup_provider_declaration
+
+        remember_startup_provider_declaration(agent, _agent_cfg)
 
     _apply_display_config(agent, _agent_cfg, platform)
     _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=memory_manager)

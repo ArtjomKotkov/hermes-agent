@@ -452,10 +452,11 @@ def _done(interaction_id, input_tokens, output_tokens):
 LONG = {"model": "gemini-4-argon", "messages": [{"role": "user", "content": "x"}], "stream": True, "extra_body": {"max_output_tokens": 262_144}}
 
 
-def test_dropped_stream_resumes_from_its_last_checkpoint(gemini, config):
+def test_dropped_stream_resumes_from_its_last_checkpoint(gemini, config, caplog):
     config["providers"] = {"gemini": {"gemini_api": "interactions"}}
+    reflected = "Synthetic role text reflected by a broken interaction"
     first = _dropping(_sse(*_text_hop("h1", _delta("a"), _checkpoint("h1", "cp1", 7, 5), _delta("b"), _checkpoint("h1", "cp2", 7, 9))),
-                      httpx.ReadError("connection reset"))
+                      httpx.ReadError(reflected))
     second = _dropping(_sse(*_text_hop("h2", _delta("c"), _done("h2", 16, 3))))
     responses, bodies = iter([first, second]), []
 
@@ -469,6 +470,8 @@ def test_dropped_stream_resumes_from_its_last_checkpoint(gemini, config):
     assert bodies[1]["input"] == bodies[0]["input"] and bodies[1]["stream"] is True
     # The dropped hop counts up to its last checkpoint; the first hop's input stays the context size.
     assert (usage.prompt_tokens, usage.completion_tokens, usage.initial_prompt_tokens) == (23, 12, 7)
+    assert "resuming from its last checkpoint" in caplog.text
+    assert reflected not in caplog.text
 
 
 def test_next_hop_rides_the_token_on_the_completed_event(gemini, config):

@@ -112,7 +112,10 @@ def _durable_spec(sid: str, record: dict[str, Any], parent_agent: Any) -> tuple[
     if not isinstance(request, dict) or not record.get("session_id"):
         return None, (f"Subagent '{sid}' ran on a route that cannot be rebuilt after a restart. "
                       "Spawn a new task instead.")
-    routes, err = resolve_task_routes([{"goal": record.get("goal"), **request}], delegate_tool_config._load_config(), parent_agent)
+    task = {"goal": record.get("goal"), **request}
+    if isinstance(identity := record.get("agent_definition"), dict):
+        task["agent_profile"] = identity.get("name")
+    routes, err = resolve_task_routes([task], delegate_tool_config._load_config(), parent_agent)
     if err or not routes or routes[0].error:
         return None, err or (routes[0].error if routes else "no route")
     return {**record, "route": routes[0], "endpoint": tuple(record.get("endpoint") or ()) or None}, None
@@ -164,12 +167,20 @@ def _start(
     """Rebuild, hydrate and dispatch the continued child: ``(tool result JSON, None)`` or ``(None, error)`` when
     it was refused before anything ran."""
     from tools.delegate_tool import (
-        DEFAULT_MAX_ITERATIONS, _build_children, _oneshot_spawn_budget, _parent_live_home,
+        DEFAULT_MAX_ITERATIONS, _build_children, _oneshot_spawn_budget, _parent_live_home, _publish_children,
     )
     from tools.delegate_tool_dispatch import _Batch, _capture_origin, _run_batch
     from tools.delegation_live_log import create_live_transcripts
 
     route = spec["route"]
+    identity = spec.get("agent_definition")
+    definition = None
+    if identity is not None:
+        from tools.delegate_tool import resolve_child_definition
+        try:
+            definition = resolve_child_definition(parent_agent, identity.get("name"), identity=identity)
+        except ValueError as exc:
+            return None, str(exc)
     if run_origin == "auto":  # the scheduler has no turn to join a result into: it only ever detaches
         from tools.delegate_tool_dispatch import _resolve_async_wake_sid
         origin = _capture_origin()
@@ -185,14 +196,11 @@ def _start(
             return None, err
         task_list = [{"goal": message}]  # the run's user turn; the system prompt is rebuilt from the original goal
         live_home = _parent_live_home(parent_agent)
-        live_id, writers, paths = create_live_transcripts(
-            task_list, None, model=spec.get("model"), provider=route.creds.get("provider"), home=live_home,
-        )
         origin = _capture_origin()  # before the build: child construction clobbers the session-id binding
         children, err = _build_children(
             [{"goal": spec["goal"], "context": spec.get("context")}], [None], [route], top_role="leaf",
             max_iterations=delegate_tool_config._load_config().get("max_iterations", DEFAULT_MAX_ITERATIONS), parent_agent=parent_agent,
-            live_deleg_id=live_id, live_writers=writers,
+            definitions=[definition] if definition else None, continuation=(message, history),
             rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],
                       "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint")}],
         )
@@ -214,6 +222,10 @@ def _start(
                 _detach_child(parent_agent, children[0][2])
                 _close_child(children[0][2], "Failed to close a cancelled continue's child")
                 return None, cancelled
+    live_id, writers, paths = create_live_transcripts(
+        task_list, None, model=spec.get("model"), provider=route.creds.get("provider"), home=live_home,
+    )
+    _publish_children(children, task_list, parent_agent, live_id, writers)
     batch = _Batch(
         task_list, [(0, task_list[0], children[0][2])], parent_agent, route.creds, None, "leaf",
         _get_max_concurrent_children(), live_id, writers, paths, *origin, time.monotonic(), live_home=live_home,

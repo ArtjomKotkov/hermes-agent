@@ -108,10 +108,15 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
         >
           {row.goal}
         </button>
-        {meta.length > 0 && <span className={SCAFFOLD_META_CLASS}>{meta.join(' · ')}</span>}
+        {meta.length > 0 && <span className={SCAFFOLD_META_CLASS} title={row.model}>{meta.join(' · ')}</span>}
         {live && <ActivityTimerText className={cn(SCAFFOLD_META_CLASS, 'ml-auto')} seconds={elapsed} />}
         <Codicon className="ml-auto shrink-0 text-(--conversation-scaffold-text)" name="agent" size="0.625rem" />
       </div>
+      {row.agentDefinition && (
+        <p className="break-all pl-5 text-xs text-muted-foreground" title={row.agentDefinition.path}>
+          {row.agentDefinition.name} · {row.agentDefinition.source} · SHA-256 {row.agentDefinition.fingerprint}
+        </p>
+      )}
       {activity.length > 0 && (
         <div className="min-w-0 max-w-full pl-5">
           <ToolRunTicker>

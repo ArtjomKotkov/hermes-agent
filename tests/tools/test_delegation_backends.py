@@ -93,7 +93,7 @@ def recorded(monkeypatch):
 
     def build(**kwargs):
         built.append(kwargs)
-        return types.SimpleNamespace(tool_progress_callback=None, model=kwargs.get("model"))
+        return types.SimpleNamespace(tool_progress_callback=None, model=kwargs.get("model"), _session_db=None)
 
     monkeypatch.setattr(dt, "_build_child_preserving_parent_tools", build)
     monkeypatch.setattr(dt, "_run_single_child", lambda task_index, goal, child=None, parent_agent=None, **kw: {
@@ -243,7 +243,7 @@ def test_a_saved_switch_refuses_the_previous_backends_parameter_and_names_the_fi
         assert (home / "config.yaml").read_bytes() == before
 
         set_global_backend("probe-profiles", session_key="chat-a")
-        assert yaml.safe_load((home / "config.yaml").read_text())["delegation"]["backend"] == "probe-profiles"
+        assert yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8-sig"))["delegation"]["backend"] == "probe-profiles"
         out = json.loads(delegate_task(tasks=[
             {"goal": "the quick thing", "option": "fast"},
             {"goal": "a plain task"},
@@ -510,3 +510,23 @@ def test_an_unavailable_replacement_default_falls_back_to_the_bundled_strategy(m
         if current is not None:
             _registry.restore_registration("default", current, previous)
 
+
+def test_named_route_preserves_provider_default_and_selected_azure_endpoint(monkeypatch):
+    from types import SimpleNamespace
+    from hermes_cli import runtime_provider
+    from tools.delegate_tool_routes import route_for_config
+
+    calls = []
+
+    def resolve(requested, target_model=None, explicit_base_url=None):
+        calls.append((requested, target_model, explicit_base_url))
+        return {'model': target_model or 'provider-default', 'provider': requested, 'api_key': 'fixture',
+                'base_url': explicit_base_url or 'https://example.invalid/v1', 'api_mode': 'chat_completions'}
+
+    monkeypatch.setattr(runtime_provider, 'resolve_runtime_provider', resolve)
+    parent = SimpleNamespace(model='parent-model')
+    for named in (False, True):
+        assert route_for_config({'provider': 'custom:fixture'}, parent, named=named).creds['model'] == 'provider-default'
+    url = 'https://selected.invalid/v1'
+    route_for_config({'provider': 'azure-foundry', 'api_key': 'fixture', 'base_url': url}, parent, named=True)
+    assert calls[-1] == ('azure-foundry', 'parent-model', url)

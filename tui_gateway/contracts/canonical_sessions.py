@@ -58,6 +58,7 @@ class CanonicalCreateParams(ProfileParams):
     provider: str | None = None
     base_url: str | None = None
     api_key: str | None = None
+    openrouter_alias: Literal[True] | None = None  # admission metadata for an already resolved CLI route
     toolsets: list[str] | None = None
     reasoning: str | None = None
     max_turns: int | str | None = None

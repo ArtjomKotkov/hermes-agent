@@ -68,6 +68,8 @@ def _fire_post_api_request_hook(
     api_call_count: Any, api_duration: Any, api_start_time: Any, api_request_id: Any,
     effective_task_id: Any, turn_id: Any,
 ) -> None:
+    if isinstance(getattr(agent, "_named_agent_system_block", None), str):
+        return  # No pre-turn or pre-auxiliary request hook was opened for this attempt.
     from agent.conversation_loop import _moa_reference_metrics_for_hook
 
     if getattr(agent, "_loop_aux_task", None):  # a plugin session fork (begin_loop_aux_attempt)

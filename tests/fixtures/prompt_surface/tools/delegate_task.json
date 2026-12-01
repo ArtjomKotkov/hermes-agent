@@ -26,6 +26,10 @@
         "description": "One entry per subagent; several run in parallel, up to 10 for this user (set via delegation.max_concurrent_children). Required when spawning.",
         "items": {
           "properties": {
+            "agent_profile": {
+              "description": "Optional exact named agent from the Hermes agent catalog. Hermes supplies its instructions; put only task data in goal and context. This does not choose the model or change tool permissions.",
+              "type": "string"
+            },
             "context": {
               "description": "Background THIS child needs: file paths, error messages, constraints. Each child sees only its own context — repeat shared background in every task that needs it.",
               "type": "string"

@@ -420,6 +420,11 @@ class _Heartbeat:
         return None
 
 
+def _shown_agent_definition(child: Any) -> dict[str, Any]:
+    spec = getattr(child, "_delegate_resume", None)
+    return {"agent_definition": spec["agent_definition"]} if isinstance(spec, dict) and "agent_definition" in spec else {}
+
+
 def _register_child(
     child: Any, parent_agent: Any, goal: str, *, owner_session_id: Optional[str], owner_transport: Any,
     owner_session_record: Any,
@@ -444,6 +449,7 @@ def _register_child(
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
         "model": _str_or_none(getattr(child, "model", None)),
         "started_at": time.time(), "status": "running", "tool_count": 0, "agent": child,
+        **_shown_agent_definition(child),
         # Owning conversation's durable session id (same lineage completion delivery routes by), sourced from the
         # child's stamp so it survives a parent_agent rebuild between dispatch and run; used for list/steer/stop
         # ownership when the weakref chain breaks.
@@ -691,6 +697,7 @@ def _build_result_entry(
         "duration_seconds": duration,
         "model": _str_or_none(getattr(child, "model", None)),
         "exit_reason": exit_reason,
+        **_shown_agent_definition(child),
         # A budget-exhausted child still returns a summary (status stays
         # "completed"), so the parent needs this explicit flag.
         "truncated": exit_reason == "max_iterations",
@@ -1189,6 +1196,8 @@ class _ChildRun:
             "preview": summary[:160] if summary else entry.get("error", ""),
             "status": entry["status"],
             "duration_seconds": duration,
+            "model": entry.get("model"),
+            **_shown_agent_definition(child),
             "summary": summary[:500] if summary else entry.get("error", ""),
             "input_tokens": _num(getattr(child, "session_prompt_tokens", 0)),
             "output_tokens": _num(getattr(child, "session_completion_tokens", 0)),

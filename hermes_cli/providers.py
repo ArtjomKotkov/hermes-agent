@@ -459,7 +459,7 @@ def _nous_anthropic_wire() -> str:
     return value if value in ("native", "auto") else "chat"
 
 
-def determine_api_mode(provider: str, base_url: str = "", model: str = "") -> str:
+def determine_api_mode(provider: str, base_url: str = "", model: str = "", *, allow_network: bool = True) -> str:
     """API mode (wire protocol) for a provider/endpoint: host-mandated mode, then Nous dual-wire
     (model-derived — the overlay alone says openai_chat and would pin Claude on the wrong wire),
     then the known provider's transport, then bedrock, else ``chat_completions``."""
@@ -470,7 +470,7 @@ def determine_api_mode(provider: str, base_url: str = "", model: str = "") -> st
         return mandated
     if (provider or "").strip().lower() in {"nous", "nous-portal", "nousresearch"}:
         return nous_api_mode(model)
-    pdef = get_provider(provider)
+    pdef = get_provider(provider) if allow_network else get_provider(provider, allow_network=False)
     if pdef is not None:
         if pdef.transport in TRANSPORT_TO_API_MODE:
             return TRANSPORT_TO_API_MODE[pdef.transport]

@@ -226,6 +226,19 @@ describe('/agents', () => {
     expect(text).toContain('npm run dev')
   })
 
+  it('loads named definitions separately without posting role instructions to the chat', async () => {
+    const requestGateway = gateway(method => {
+      if (method === 'subagent.definitions.list') {
+        return { definitions: [], issues: [] }
+      }
+    })
+    const handle = await mount(requestGateway)
+    await handle.submitText('/agents list')
+    expect(callsOf(requestGateway, 'subagent.definitions.list')).toEqual([{ session_id: RUNTIME_SESSION_ID }])
+    expect(callsOf(requestGateway, 'subagent.list')).toEqual([])
+    expect(callsOf(requestGateway, 'prompt.submit')).toEqual([])
+  })
+
   it('says nothing is running when both lists are empty', async () => {
     const requestGateway = gateway(method =>
       method === 'subagent.list' ? { subagents: [] } : method === 'process.list' ? { processes: [] } : undefined

@@ -11,7 +11,8 @@ import os
 import re
 import shutil
 import subprocess
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
 from utils import normalize_proxy_env_vars
@@ -30,6 +31,29 @@ from agent.errors import EmptyStreamError
 from agent.tool_history_as_text import tool_history_for_request
 
 from hermes_cli.version_info import get_version_info
+
+
+_private_anthropic_request: ContextVar[bool] = ContextVar("private_anthropic_request", default=False)
+
+
+def _allow_sdk_log(_record: logging.LogRecord) -> bool:
+    return not _private_anthropic_request.get()
+
+
+@contextmanager
+def anthropic_request_log_scope(agent):
+    """Suppress SDK diagnostics only in the context sending named instructions."""
+    private = isinstance(getattr(agent, "_named_agent_system_block", None), str)
+    if private:
+        # The SDK logs serialized options and response details. Logger filters do not run
+        # on ancestor propagation, so attach to the emitting loggers, not just `anthropic`.
+        for name in ("anthropic._base_client", "anthropic._legacy_response", "anthropic._response"):
+            logging.getLogger(name).addFilter(_allow_sdk_log)
+    token = _private_anthropic_request.set(private)
+    try:
+        yield
+    finally:
+        _private_anthropic_request.reset(token)
 
 
 # ``import anthropic`` is deliberately NOT at module top: the SDK costs ~220 ms of imports and
@@ -399,7 +423,8 @@ def _base_client_kwargs(base_url, timeout) -> tuple[str, dict[str, Any]]:
 
 
 def _build_anthropic_client_with_bearer_hook(
-    token_provider, base_url: str | None = None, timeout: float | None = None, *, drop_context_1m_beta: bool = False
+    token_provider, base_url: str | None = None, timeout: float | None = None, *, drop_context_1m_beta: bool = False,
+    disable_redirects: bool = False,
 ):
     """Anthropic-on-Foundry Entra ID variant of :func:`build_anthropic_client`. The SDK stores
     ``api_key``/``auth_token`` as static strings, so per-request bearer refresh (Microsoft's
@@ -417,6 +442,7 @@ def _build_anthropic_client_with_bearer_hook(
     kwargs["http_client"] = build_bearer_http_client(
         token_provider, timeout=kwargs["timeout"],
         sends_as_api_key=(lambda token: not _is_oauth_token(token)) if is_native_anthropic_host(base_url) else None,
+        **({"follow_redirects": False} if disable_redirects else {}),
     )
     kwargs["auth_token"] = "entra-id-bearer-via-http-hook"
     betas = _common_betas_for_base_url(normalized_base_url, drop_context_1m_beta=drop_context_1m_beta)
@@ -488,7 +514,10 @@ def _auth_style(api_key, base_url, normalized_base_url) -> str:
     return "api_key"
 
 
-def build_anthropic_client(api_key, base_url: str | None = None, timeout: float | None = None, *, drop_context_1m_beta: bool = False):
+def build_anthropic_client(
+    api_key, base_url: str | None = None, timeout: float | None = None, *, drop_context_1m_beta: bool = False,
+    disable_redirects: bool = False,
+):
     """Create an Anthropic client, auto-detecting setup-tokens vs API keys. ``api_key`` is a static
     ``str`` or a ``Callable[[], str]`` Entra ID bearer provider (routed through
     :func:`_build_anthropic_client_with_bearer_hook`). ``timeout`` overrides the 900s read timeout
@@ -498,10 +527,13 @@ def build_anthropic_client(api_key, base_url: str | None = None, timeout: float 
     sdk = _require_sdk("the Anthropic provider")
     if callable(api_key) and not isinstance(api_key, str):
         return _build_anthropic_client_with_bearer_hook(
-            api_key, base_url, timeout, drop_context_1m_beta=drop_context_1m_beta
+            api_key, base_url, timeout, drop_context_1m_beta=drop_context_1m_beta, disable_redirects=disable_redirects,
         )
     normalize_proxy_env_vars()
     normalized_base_url, kwargs = _base_client_kwargs(base_url, timeout)
+    if disable_redirects:
+        # A named request's admission checked the configured endpoint, not a redirect target.
+        kwargs["http_client"] = sdk.DefaultHttpxClient(timeout=kwargs["timeout"], follow_redirects=False)
     if "default_query" in kwargs:  # historical: this path also strips a stray trailing slash on Azure
         kwargs["base_url"] = normalized_base_url.rstrip("/")
     common_betas = _common_betas_for_base_url(normalized_base_url, drop_context_1m_beta=drop_context_1m_beta)
@@ -883,6 +915,7 @@ def create_anthropic_message(
             if not _is_stream_unavailable_error(exc):
                 raise
             logger.debug(
-                "%sAnthropic Messages stream unavailable; falling back to messages.create(): %s", log_prefix, exc
+                "%sAnthropic Messages stream unavailable; falling back to messages.create(): %s",
+                log_prefix, "Provider error details withheld for a named agent." if _private_anthropic_request.get() else exc,
             )
     return messages_api.create(**{k: v for k, v in api_kwargs.items() if k != "stream"})

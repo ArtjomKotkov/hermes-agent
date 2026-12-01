@@ -343,9 +343,10 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
   },
   {
     name: '/agents',
-    description: 'Show active subagents and background processes',
+    description: 'Show active runs, or view named agents [list|show <name>]',
     aliases: ['/tasks'],
-    surface: action('agents')
+    surface: action('agents'),
+    argumentMode: 'text'
   },
   { name: '/config', description: 'Show current configuration', surface: action('config') },
   { name: '/history', description: 'Show conversation history', surface: action('history') },

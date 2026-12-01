@@ -15,6 +15,7 @@ from contextlib import suppress
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List
 
+from agent.api_error_summary import named_agent_error_description
 from agent.display import redact_tool_args_for_display
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
@@ -1330,6 +1331,9 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 "Actual requests require Chat Completions; refusing to call /responses."
             )
         stream_kwargs = _sanitize_consumer_codex_request(agent, next_api_kwargs)
+        from agent.named_agent_request import check_outbound_request
+
+        check_outbound_request(agent, stream_kwargs, client=active_client)
         stream_kwargs["stream"] = True
         return active_client.responses.create(**bypass_sdk_request_transform(stream_kwargs))
 
@@ -1399,10 +1403,11 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 logger.warning(
                     "Codex Responses stream transport finalization failed after a terminal response was already "
                     "received; returning the completed response instead of retrying. %s error=%s",
-                    agent._client_log_context(), exc,
+                    agent._client_log_context(), named_agent_error_description(agent, exc) or exc,
                 )
-        except Exception:
-            logger.debug("Codex Responses stream finalization failed after a terminal response", exc_info=True)
+        except Exception as exc:
+            logger.debug("Codex Responses stream finalization failed after a terminal response",
+                         exc_info=named_agent_error_description(agent, exc) is None)
         finally:
             # cancel() wins if the budget has not fired; join() also waits for an already-running shutdown
             # callback, preserving shutdown-before-close ordering at the exact timeout boundary. A failed
@@ -1478,7 +1483,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 logger.debug(
                     "Codex Responses stream connect failed (attempt %s/%s); retrying. %s error=%s" if event_stream is None
                     else "Codex Responses stream transport failed mid-iteration (attempt %s/%s); retrying. %s error=%s",
-                    attempt + 1, max_stream_retries + 1, agent._client_log_context(), exc,
+                    attempt + 1, max_stream_retries + 1, agent._client_log_context(),
+                    named_agent_error_description(agent, exc) or exc,
                 )
                 if not intercepted_events:  # zero-event attempt: never resend a pathological payload silently
                     api_kwargs = _prune_zero_event_retry_payload(api_kwargs, attempt + 1, max_stream_retries + 1)
@@ -1497,7 +1503,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                         and isinstance(exc.__cause__, _httpx.TransportError)):
                     logger.debug(
                         "Codex Responses pre-stream connect failed (attempt %s/%s); retrying. %s error=%s",
-                        attempt + 1, max_stream_retries + 1, agent._client_log_context(), exc,
+                        attempt + 1, max_stream_retries + 1, agent._client_log_context(),
+                        named_agent_error_description(agent, exc) or exc,
                     )
                     continue
                 _log_failure(exc)
@@ -1505,9 +1512,10 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             if not agent._interrupt_requested:
                 _drain_for_finalizer(event_stream)
             if final.status in {"incomplete", "failed"}:
+                safe = named_agent_error_description(agent, final.error)
                 logger.warning("Codex Responses stream terminal status=%s "
                                "(incomplete_details=%s, error=%s, streamed_chars=%d). %s",
-                               final.status, final.incomplete_details, final.error,
+                               final.status, "withheld" if safe else final.incomplete_details, safe or final.error,
                                sum(len(p) for p in agent._codex_streamed_text_parts), agent._client_log_context())
             return final
         finally:

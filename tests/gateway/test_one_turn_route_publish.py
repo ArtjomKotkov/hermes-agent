@@ -232,6 +232,29 @@ def test_a_plain_same_provider_pick_still_keeps_the_session_endpoint(alias_confi
     assert (runtime["base_url"], runtime["api_key"]) == (SESSION_URL, "sk-session")
 
 
+def test_once_replaces_route_declaration_without_mutating_the_session(alias_config):
+    from agent.named_agent_request import declared_provider_for_route, remember_startup_provider_declaration
+
+    session = {"provider": "custom", "api_key": "sk-session", "base_url": SESSION_URL,
+               "api_mode": "chat_completions", "delegate_declared_provider": "openrouter"}
+    _, alternate = one_turn_runtime({"model": "fast"}, "session-model", session, alias_config)
+    assert alternate["base_url"] == ALIAS_URL
+    agent = SimpleNamespace(model='fast-model', provider=alternate['provider'], base_url=alternate['base_url'],
+                            api_mode='chat_completions', _delegate_declared_provider=alternate.get('delegate_declared_provider'))
+    remember_startup_provider_declaration(agent, {'model': {'default': 'mirror'}, 'model_aliases': {
+        'mirror': {'model': 'fast-model', 'provider': 'or', 'base_url': ALIAS_URL}}})
+    assert declared_provider_for_route(agent) == 'custom'
+    assert (session["base_url"], session["delegate_declared_provider"]) == (SESSION_URL, "openrouter")
+
+
+def test_once_uses_the_selected_mirror_declaration(alias_config):
+    alias_config['model_aliases']['fast']['provider'] = 'or'
+    _, alternate = one_turn_runtime({"model": "fast"}, "session-model",
+                                    {"provider": "custom", "base_url": SESSION_URL}, alias_config)
+    assert alternate["base_url"] == ALIAS_URL
+    assert alternate.get('delegate_declared_provider') == 'openrouter'
+
+
 PROXY = "https://llm-proxy.example/anthropic"
 
 

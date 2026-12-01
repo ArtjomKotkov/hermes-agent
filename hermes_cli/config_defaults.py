@@ -1274,6 +1274,9 @@ DEFAULT_CONFIG = {
         # hindsight, supermemory, mem0, openviking, holographic). Empty = built-in only.
         "provider": "",
     },
+    # Explicit consent to loading project files as named subagent system instructions.
+    "agents": {"trusted_project_dirs": []},
+
     # Subagent delegation: `backend` = task-routing strategy ("default": keys below), `backends.<name>` = its settings.
     "delegation": {
         "backend": "default",

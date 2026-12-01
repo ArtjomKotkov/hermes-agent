@@ -65,6 +65,10 @@ def _fire_pre_api_request_hook(
     api_call_count: Any, api_request_id: Any, api_start_time: Any, effective_task_id: Any,
     turn_id: Any,
 ) -> None:
+    # Suppress both ends of the request observer pair for private named turns,
+    # including the auxiliary variant. Execution middleware still runs normally.
+    if isinstance(getattr(agent, "_named_agent_system_block", None), str):
+        return
     from agent.auxiliary_hooks import begin_loop_aux_attempt
     from agent.conversation_loop import _system_prompt_for_hooks
 
